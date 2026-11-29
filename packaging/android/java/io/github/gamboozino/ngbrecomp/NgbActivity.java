@@ -547,6 +547,31 @@ public class NgbActivity extends SDLActivity {
         }
     }
 
+    /* All files access (/sdcard/Games/<Game>/ with titleid.txt, matching NX2A ports). */
+    public boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30)
+            return Environment.isExternalStorageManager();
+        return checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+               android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    public void openAllFilesAccessSettings() {
+        runOnUiThread(() -> {
+            Uri uri = Uri.parse("package:" + getPackageName());
+            String[] actions = Build.VERSION.SDK_INT >= 30
+                ? new String[] { "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                                 "android.settings.APPLICATION_DETAILS_SETTINGS" }
+                : new String[] { "android.settings.APPLICATION_DETAILS_SETTINGS" };
+            for (String action : actions) {
+                try {
+                    startActivity(new Intent(action, uri));
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
     /* The app's own folder on a removable SD card, if one is in (no permission needed there), or null */
     public String sdCardFolder() {
         File[] dirs = getExternalFilesDirs(null);

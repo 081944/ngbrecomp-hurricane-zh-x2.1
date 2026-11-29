@@ -14,16 +14,20 @@
 #include <android/log.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <jni.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <SDL.h>
+#include <SDL_system.h>
 #undef main   /* (SDL_main.h renames main to SDL_main: this one is the game's) */
 
 int main(int argc, char **argv);   /* src/main.c */
@@ -278,8 +282,259 @@ static void set_dir(const char *var, const char *base, const char *sub)
 {
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", base, sub);
-    mkdir(path, 0700);
+    mkdir(path, 0770);
     setenv(var, path, 0);
+}
+
+/* External game root under /sdcard/Games/<Folder>/ with titleid.txt = 5443000D (matching NX2A ports). */
+#define NGB_TITLE_ID         "5443000D"
+#define NGB_EXT_GAMES_BASE   "/sdcard/Games"
+#define NGB_EXT_DEFAULT_ROOT "/sdcard/Games/NinjaGaidenBlack"
+
+static int activity_has_all_files_access(void)
+{
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject act = SDL_AndroidGetActivity();
+    if (!env || !act)
+        return -1;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = cls ? (*env)->GetMethodID(env, cls, "hasAllFilesAccess", "()Z") : NULL;
+    int ok = -1;
+    if (m)
+        ok = (*env)->CallBooleanMethod(env, act, m) ? 1 : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        ok = -1;
+    }
+    if (cls)
+        (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+    return ok;
+}
+
+static void activity_open_all_files_access(void)
+{
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject act = SDL_AndroidGetActivity();
+    if (!env || !act)
+        return;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = cls ? (*env)->GetMethodID(env, cls, "openAllFilesAccessSettings", "()V") : NULL;
+    if (m)
+        (*env)->CallVoidMethod(env, act, m);
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    if (cls)
+        (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+static int path_is_reg(const char *p)
+{
+    struct stat st;
+    return p && stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int path_is_dir(const char *p)
+{
+    struct stat st;
+    return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int has_game_xbe(const char *root)
+{
+    char p[1024];
+    if (!root || !*root)
+        return 0;
+    snprintf(p, sizeof p, "%s/game/default.xbe", root);
+    return path_is_reg(p);
+}
+
+static int match_titleid_file(const char *dir)
+{
+    char p[1024], buf[256];
+    snprintf(p, sizeof p, "%s/titleid.txt", dir);
+    FILE *f = fopen(p, "r");
+    if (!f)
+        return 0;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    char *s = buf;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    char *e = s;
+    while (*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n')
+        e++;
+    *e = 0;
+    return strcasecmp(s, NGB_TITLE_ID) == 0;
+}
+
+static int find_external_game_root(char *out, size_t cap)
+{
+    DIR *d = opendir(NGB_EXT_GAMES_BASE);
+    if (!d)
+        return 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.')
+            continue;
+        char cand[1024];
+        snprintf(cand, sizeof cand, "%s/%s", NGB_EXT_GAMES_BASE, e->d_name);
+        if (!path_is_dir(cand))
+            continue;
+        if (match_titleid_file(cand)) {
+            closedir(d);
+            snprintf(out, cap, "%s", cand);
+            return 1;
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static int write_titleid_file(const char *dir)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/titleid.txt", dir);
+    FILE *f = fopen(p, "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%s\n", NGB_TITLE_ID);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    return 0;
+}
+
+/* Safe per-file move across Android FUSE mount boundaries (Android/data -> /sdcard/Games):
+ * copy to .ngb_mig_tmp -> fsync -> rename -> unlink src, keeping peak extra disk usage to one file. */
+static int move_one_file(const char *src, const char *dst)
+{
+    struct stat st_src, st_dst;
+    if (stat(src, &st_src) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(st_src.st_mode))
+        return 0;
+    if (rename(src, dst) == 0)
+        return 0;
+    if (stat(dst, &st_dst) == 0 && S_ISREG(st_dst.st_mode) && st_dst.st_size == st_src.st_size) {
+        unlink(src);
+        return 0;
+    }
+    char tmp[2048];
+    snprintf(tmp, sizeof tmp, "%s.ngb_mig_tmp", dst);
+    FILE *in = fopen(src, "rb");
+    if (!in)
+        return -1;
+    FILE *out = fopen(tmp, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    size_t bsz = 1 << 20;
+    unsigned char *buf = malloc(bsz);
+    if (!buf) {
+        fclose(in);
+        fclose(out);
+        unlink(tmp);
+        return -1;
+    }
+    int err = 0;
+    size_t n;
+    while ((n = fread(buf, 1, bsz, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            err = 1;
+            break;
+        }
+    }
+    if (ferror(in))
+        err = 1;
+    free(buf);
+    fclose(in);
+    if (!err && (fflush(out) != 0 || fsync(fileno(out)) != 0))
+        err = 1;
+    if (fclose(out) != 0)
+        err = 1;
+    if (err) {
+        unlink(tmp);
+        return -1;
+    }
+    if (stat(tmp, &st_dst) != 0 || st_dst.st_size != st_src.st_size) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, dst) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    unlink(src);
+    if (st_src.st_size >= (10 << 20))
+        __android_log_print(ANDROID_LOG_INFO, "NGB", "[MIGRATE] moved %s (%lld MB)",
+                            dst, (long long)(st_src.st_size >> 20));
+    return 0;
+}
+
+static int move_tree(const char *src, const char *dst)
+{
+    struct stat st;
+    if (stat(src, &st) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (S_ISREG(st.st_mode))
+        return move_one_file(src, dst);
+    if (!S_ISDIR(st.st_mode))
+        return 0;
+    if (mkdir(dst, 0770) != 0 && errno != EEXIST)
+        return -1;
+    DIR *d = opendir(src);
+    if (!d)
+        return -1;
+    struct dirent *e;
+    int rc = 0;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        char s[2048], t[2048];
+        snprintf(s, sizeof s, "%s/%s", src, e->d_name);
+        snprintf(t, sizeof t, "%s/%s", dst, e->d_name);
+        if (move_tree(s, t) != 0) {
+            __android_log_print(ANDROID_LOG_ERROR, "NGB", "[MIGRATE] failed %s -> %s (errno=%d)", s, t, errno);
+            rc = -1;
+            break;
+        }
+    }
+    closedir(d);
+    if (rc == 0)
+        rmdir(src);
+    return rc;
+}
+
+static int migrate_legacy_to_external(const char *legacy, const char *dst)
+{
+    static const char *const items[] = {
+        "game", "SystemData", "TitleData", "UserData",
+        "config", "cache", "data", "env.txt", "settings.ini"
+    };
+    if (mkdir(NGB_EXT_GAMES_BASE, 0770) != 0 && errno != EEXIST)
+        return -1;
+    if (mkdir(dst, 0770) != 0 && errno != EEXIST)
+        return -1;
+    __android_log_print(ANDROID_LOG_INFO, "NGB", "[MIGRATE] moving %s -> %s", legacy, dst);
+    SDL_AndroidShowToast("正在迁移游戏数据到 /sdcard/Games/NinjaGaidenBlack，请稍候...", 1, -1, 0, 0);
+    for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
+        char s[1024], t[1024];
+        snprintf(s, sizeof s, "%s/%s", legacy, items[i]);
+        snprintf(t, sizeof t, "%s/%s", dst, items[i]);
+        if (move_tree(s, t) != 0) {
+            SDL_AndroidShowToast("迁移未完成，下次启动将继续", 1, -1, 0, 0);
+            return -1;
+        }
+    }
+    if (write_titleid_file(dst) != 0)
+        return -1;
+    __android_log_print(ANDROID_LOG_INFO, "NGB", "[MIGRATE] complete: %s", dst);
+    SDL_AndroidShowToast("迁移完成：/sdcard/Games/NinjaGaidenBlack", 1, -1, 0, 0);
+    return 0;
 }
 
 /* The renderer's shader seed (share/NinjaGaidenBlack/d3d-seed.bin on the desktop, src/d3d/vk/backend.cpp): in the
@@ -303,9 +558,41 @@ static void seed_path(void)
 int SDL_main(int argc, char **argv)
 {
     (void)argc;
-    const char *base = SDL_AndroidGetExternalStoragePath();
-    if (!base)
-        base = SDL_AndroidGetInternalStoragePath();
+    const char *legacy = SDL_AndroidGetExternalStoragePath();
+    if (!legacy)
+        legacy = SDL_AndroidGetInternalStoragePath();
+    char ext_root[1024];
+    const char *base = legacy;
+    int all_files = activity_has_all_files_access();
+    int ext_mode = 0;
+
+    if (all_files > 0) {
+        if (find_external_game_root(ext_root, sizeof ext_root)) {
+            base = ext_root;
+            ext_mode = 1;
+        } else if (legacy && (has_game_xbe(legacy) || has_game_xbe(NGB_EXT_DEFAULT_ROOT))) {
+            if (migrate_legacy_to_external(legacy, NGB_EXT_DEFAULT_ROOT) == 0) {
+                snprintf(ext_root, sizeof ext_root, "%s", NGB_EXT_DEFAULT_ROOT);
+                base = ext_root;
+                ext_mode = 1;
+            }
+        } else if (path_is_dir(NGB_EXT_GAMES_BASE)) {
+            if ((mkdir(NGB_EXT_DEFAULT_ROOT, 0770) == 0 || errno == EEXIST) &&
+                write_titleid_file(NGB_EXT_DEFAULT_ROOT) == 0) {
+                snprintf(ext_root, sizeof ext_root, "%s", NGB_EXT_DEFAULT_ROOT);
+                base = ext_root;
+                ext_mode = 1;
+            }
+        }
+    } else if (all_files == 0 && (!legacy || !has_game_xbe(legacy))) {
+        __android_log_print(ANDROID_LOG_INFO, "NGB",
+                            "[ANDROID] no local game in %s and All files access not granted; opening settings for /sdcard/Games",
+                            legacy ? legacy : "(none)");
+        activity_open_all_files_access();
+        SDL_Delay(500);
+        _exit(0);
+    }
+
     if (base) {
         read_env(base);
         setenv("HOME", base, 0);
@@ -313,7 +600,7 @@ int SDL_main(int argc, char **argv)
         set_dir("XDG_CONFIG_HOME", base, "config");
         set_dir("XDG_CACHE_HOME", base, "cache");
         set_dir("XDG_DATA_HOME", base, "data");
-        /* The Xbox partition images would otherwise sit in Android/data, which
+        /* The Xbox partition images would otherwise sit in Android/data or /sdcard/Games, which
          * is a FUSE mount: it reports each hole of a sparse file as used, so
          * five near-empty images (E:, C: and the three caches) cost their full
          * 4.9 GB there. The internal directory is an ordinary file system,
@@ -326,8 +613,10 @@ int SDL_main(int argc, char **argv)
         take_settings(base);
     }
     seed_path();
-    char log_path[1024];
+    char log_path[1024], prev_log[1040];
     snprintf(log_path, sizeof log_path, "%s/log.txt", base ? base : ".");
+    snprintf(prev_log, sizeof prev_log, "%s/log.prev.txt", base ? base : ".");
+    rename(log_path, prev_log);
     FILE *log = fopen(log_path, "w");
     if (pipe(s_log_pipe) == 0) {
         setvbuf(stdout, NULL, _IOLBF, 0);
@@ -338,7 +627,9 @@ int SDL_main(int argc, char **argv)
         pthread_create(&t, NULL, log_pump, log);
         pthread_detach(t);
     }
-    fprintf(stderr, "[ANDROID] folders under %s%s\n", base ? base : "(none)", getenv("NV2A_FPS_LOG") ? " (env.txt read)" : "");
+    fprintf(stderr, "[ANDROID] folders under %s (%s)%s\n",
+            base ? base : "(none)", ext_mode ? "external /sdcard/Games" : "app storage",
+            getenv("NV2A_FPS_LOG") ? " (env.txt read)" : "");
     /* Landscape either way up: SDL sets the activity's orientation from this when it makes the window (the
      * manifest's alone is overridden) */
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
