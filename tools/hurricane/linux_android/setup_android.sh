@@ -15,7 +15,7 @@ unzip -q "$zip" -d cmdline-tools && mv cmdline-tools/cmdline-tools cmdline-tools
 sm=$sdk/cmdline-tools/latest/bin/sdkmanager
 yes | "$sm" --licenses > /dev/null || true
 # the versions this was built with (2026-11-03): targetSdk 35 as upstream's manifest
-"$sm" --install "ndk;29.0.14206865" "build-tools;35.0.1" "platforms;android-35" > ~/sdk_install.log
+"$sm" --install "ndk;29.0.14206865" "build-tools;36.0.0" "platforms;android-36" > ~/sdk_install.log
 # Mesa (Turnip) needs a host glslangValidator >= 12.2; Ubuntu 22.04 has 11.8: built from glslang's source (the one
 # packaging/android/build.sh fetches, run it once first if build/android-deps/src/glslang is not there yet)
 S=$HOME/ngb/build/android-deps/src/glslang
