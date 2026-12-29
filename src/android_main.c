@@ -6,10 +6,14 @@
  * config/ the settings, cache/ the shaders. The log goes to log.txt there and to logcat. An env.txt
  * there (KEY=value lines) sets more, as the environment does on the desktop (NV2A_FPS_LOG=1, NGB_CHEATS=...),
  * and a settings.ini put there replaces the game's settings at the next start (then it is taken away).
+ *
+ * The arcade's programs (src/trilogy/main.c: libtrilogy.so, libtomoe.so) start here too, their log in
+ * log-trilogy.txt; the app's process starts again from one to the other (ngb_android_relaunch, src/launch.c).
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* cpu_set_t, sched_setaffinity */
 #endif
+#include "hurricane_version.h"   /* NGB_DATA_NAME */
 #include <android/api-level.h>
 #include <android/log.h>
 #include <dirent.h>
@@ -18,14 +22,17 @@
 #include <jni.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <jni.h>
 #include <SDL.h>
 #include <SDL_system.h>
 #undef main   /* (SDL_main.h renames main to SDL_main: this one is the game's) */
@@ -41,14 +48,30 @@ static int s_log_pipe[2];
  * (ngb_frame_tick) reports the time since the last; the threads are the process's, renamed every few seconds
  * as they come and go. Some phones refuse a session of them all (37 to 50 threads; the MediaTek and Xiaomi phones of
  * #155 #159, whose frame rate then sagged whenever the screen was not touched -- a touch raises the clocks for a
- * moment): then the eight busiest, by the CPU time each has used, picked again as they are renamed. NGB_PERF_HINT=0
- * leaves it out (comparing). */
+ * moment): then the eight busiest, by the CPU time each has used, picked again as they are renamed. On MediaTek's
+ * chips the eight from the start: their power service keeps the threads named in a list of fixed size, and 46 overran
+ * it, the service dying of it (#362, an MT6897). NGB_PERF_HINT=0 leaves it out (comparing). */
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
 static APerformanceHintSession *s_hint;
 static int s_hint_few;   /* the session holds the busiest threads only */
 static int (*s_hint_report)(APerformanceHintSession *, int64_t);
 static int (*s_hint_threads)(APerformanceHintSession *, const pid_t *, size_t);
+
+/* A MediaTek chip: the SoC's maker (Android 12 and later), or a board or hardware named for one (mt6897, mtk...;
+ * "mt" then a digit, so a device codename that merely starts with "mt" is not taken for one) */
+static int mediatek(void)
+{
+    static const char *const prop[] = { "ro.soc.manufacturer", "ro.board.platform", "ro.hardware" };
+    for (size_t i = 0; i < sizeof prop / sizeof *prop; i++) {
+        char v[PROP_VALUE_MAX] = "";
+        __system_property_get(prop[i], v);
+        if (!strncasecmp(v, "mediatek", 8) || !strncasecmp(v, "mtk", 3) ||
+            (!strncasecmp(v, "mt", 2) && v[2] >= '0' && v[2] <= '9'))
+            return 1;
+    }
+    return 0;
+}
 
 static size_t own_threads(pid_t *tids, size_t max)
 {
@@ -172,11 +195,14 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+void ngb_gpu_frame(void);   /* src/android_gpu.c: a start with Turnip chosen, proven */
+
 void ngb_android_frame(void)
 {
     static int tried;
     static int64_t last, renamed;
     int64_t t = now_ns();
+    ngb_gpu_frame();
     if (!tried) {
         tried = 1;
         const char *off = getenv("NGB_PERF_HINT");
@@ -189,20 +215,25 @@ void ngb_android_frame(void)
         int64_t (*rate)(APerformanceHintManager *) = lib ? dlsym(lib, "APerformanceHint_getPreferredUpdateRateNanos") : NULL;
         APerformanceHintManager *m = get && !(off && *off == '0') ? get() : NULL;
         pid_t tids[256];
-        size_t n = own_threads(tids, 256);
-        s_hint = m && create && s_hint_report ? create(m, (const int32_t *)tids, n, 16666667) : NULL;
+        size_t n = 0;
+        int mtk = mediatek();
+        if (m && create && s_hint_report && !mtk) {
+            n = own_threads(tids, 256);
+            s_hint = create(m, (const int32_t *)tids, n, 16666667);
+        }
         if (!s_hint && m && create && s_hint_report) {
             n = busiest_threads(tids, 8);
             s_hint = create(m, (const int32_t *)tids, n, 16666667);
             s_hint_few = s_hint != NULL;
         }
         if (s_hint)
-            fprintf(stderr, "[ANDROID] performance hints: on (%zu %sthreads)\n", n, s_hint_few ? "busiest " : "");
+            fprintf(stderr, "[ANDROID] performance hints: on (%zu %sthreads%s)\n", n, s_hint_few ? "busiest " : "",
+                    mtk ? ", MediaTek: not all" : "");
         else
-            fprintf(stderr, "[ANDROID] performance hints: not available (%s; Android API %d)\n",
+            fprintf(stderr, "[ANDROID] performance hints: not available (%s; Android API %d%s)\n",
                     off && *off == '0' ? "NGB_PERF_HINT=0" : !get ? "no such call" : !m ? "no manager"
                     : rate && rate(m) < 0 ? "not supported by this phone" : "a session refused",
-                    android_get_device_api_level());
+                    android_get_device_api_level(), mtk ? ", MediaTek" : "");
         renamed = t;
     }
     if (s_hint && last)
@@ -238,6 +269,8 @@ static void *log_pump(void *arg)
     return NULL;
 }
 
+void ngb_gpu_env_early(void);   /* src/android_gpu.c */
+
 static void read_env(const char *base)
 {
     char path[1024], line[1024];
@@ -260,7 +293,7 @@ static void take_settings(const char *base)
 {
     char from[1024], dir[1024], to[1100];
     snprintf(from, sizeof from, "%s/settings.ini", base);
-    snprintf(dir, sizeof dir, "%s/config/NinjaGaidenBlack", base);
+    snprintf(dir, sizeof dir, "%s/config/" NGB_DATA_NAME, base);
     snprintf(to, sizeof to, "%s/settings.ini", dir);
     FILE *in = fopen(from, "rb");
     if (!in)
@@ -555,6 +588,71 @@ static void seed_path(void)
         setenv("NGB_D3D_SEED", path, 0);
 }
 
+/* The app's process started again into another of its libraries (lib: "main", "trilogy", "tomoe"), with the variables
+ * named (those set), as an exec would pass them on (NgbActivity.relaunch: "NAME=value" each, ended by a 0 byte, in
+ * UTF-8 as they are -- a JNI string would want modified UTF-8). Returns only when it could not ask. */
+struct relaunch { const char *lib; const char *const *names; };
+static int relaunch_call(const struct relaunch *r)
+{
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject act = SDL_AndroidGetActivity();
+    if (!env || !act) {
+        fprintf(stderr, "[LAUNCH] relaunch: no %s\n", !env ? "JNI" : "activity");
+        return 0;
+    }
+    static char blob[16384];
+    size_t len = 0;
+    for (int i = 0; r->names[i]; i++) {
+        const char *v = getenv(r->names[i]);
+        size_t need = v ? strlen(r->names[i]) + strlen(v) + 2 : 0;
+        if (!v || len + need > sizeof blob)
+            continue;
+        len += (size_t)snprintf(blob + len, sizeof blob - len, "%s=%s", r->names[i], v) + 1;
+    }
+    int ok = 0;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, cls, "relaunch", "(Ljava/lang/String;[B)V");
+    jstring name = (*env)->NewStringUTF(env, r->lib);
+    jbyteArray vars = (*env)->NewByteArray(env, (jsize)len);
+    if (vars)
+        (*env)->SetByteArrayRegion(env, vars, 0, (jsize)len, (const jbyte *)blob);
+    if (m && vars && name) {
+        (*env)->CallVoidMethod(env, act, m, name, vars);
+        ok = !(*env)->ExceptionCheck(env);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);   /* (into logcat) */
+        (*env)->ExceptionClear(env);
+    }
+    if (!ok)
+        fprintf(stderr, "[LAUNCH] relaunch: %s\n", !m ? "no NgbActivity.relaunch" : !vars || !name ? "out of memory"
+                                                    : "NgbActivity.relaunch failed (logcat)");
+    if (name)
+        (*env)->DeleteLocalRef(env, name);
+    if (vars)
+        (*env)->DeleteLocalRef(env, vars);
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+    return ok;
+}
+
+/* (on a thread of its own: the caller is the game's, which the virtual CPU's signals and guest registers are
+ * about, and JNI attaches a thread for good) */
+static void *relaunch_thread(void *r)
+{
+    return (void *)(intptr_t)relaunch_call(r);
+}
+
+int ngb_android_relaunch(const char *lib, const char *const *names)
+{
+    struct relaunch r = { lib, names };
+    pthread_t t;
+    void *ok = NULL;
+    if (pthread_create(&t, NULL, relaunch_thread, &r) != 0 || pthread_join(t, &ok) != 0)
+        return 0;
+    return (int)(intptr_t)ok;
+}
+
 int SDL_main(int argc, char **argv)
 {
     (void)argc;
@@ -612,10 +710,16 @@ int SDL_main(int argc, char **argv)
         }
         take_settings(base);
     }
+    ngb_gpu_env_early();   /* (after env.txt: its TU_DEBUG kept) */
     seed_path();
     char log_path[1024], prev_log[1040];
+#ifdef TRILOGY_XBE   /* (the arcade's: the game's log.txt kept) */
+    snprintf(log_path, sizeof log_path, "%s/log-trilogy.txt", base ? base : ".");
+    snprintf(prev_log, sizeof prev_log, "%s/log-trilogy.prev.txt", base ? base : ".");
+#else
     snprintf(log_path, sizeof log_path, "%s/log.txt", base ? base : ".");
     snprintf(prev_log, sizeof prev_log, "%s/log.prev.txt", base ? base : ".");
+#endif
     rename(log_path, prev_log);
     FILE *log = fopen(log_path, "w");
     if (pipe(s_log_pipe) == 0) {

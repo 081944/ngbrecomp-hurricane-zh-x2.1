@@ -551,6 +551,22 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return "!_cf", desc
         return None
 
+    # A join whose predecessors each published a result into _fa/_fas
+    # (translator._merge_result_snapshot): its zero and its sign.
+    if flag_setter == "__result_in_fa":
+        if flag_ops and jcc in ("je", "jz", "jne", "jnz"):
+            dest = _fmt_operand_read(flag_ops[0])   # (as the zero-flag merge words it)
+            return (f"({dest} == 0)" if jcc in ("je", "jz") else f"({dest} != 0)"), desc
+        if jcc in ("je", "jz"):
+            return "(_fa == 0)", desc
+        if jcc in ("jne", "jnz"):
+            return "(_fa != 0)", desc
+        if jcc == "js":
+            return "(_fas < 0)", desc
+        if jcc == "jns":
+            return "(_fas >= 0)", desc
+        return None
+
     if flag_setter == "__zf_from_dest" and flag_ops:
         dest = _fmt_operand_read(flag_ops[0])
         if jcc in ("je", "jz"):
@@ -889,6 +905,16 @@ def _make_condition(jcc, flag_setter, flag_ops):
             return f"({slhs} < 0)", desc
         if jcc == "jns":
             return f"({slhs} >= 0)", desc
+        # The signed orderings from SF and OF (OF kept in _fb by the lift): jl is SF != OF, jle that or ZF.
+        # (They lifted to the never-taken fallback: a 64-bit `sub; sbb; js; jg` clamp's jg, 0x34C3BA in NGB.)
+        if jcc in ("jl", "jnge"):
+            return f"(({slhs} < 0) != (_fb != 0))", desc
+        if jcc in ("jge", "jnl"):
+            return f"(({slhs} < 0) == (_fb != 0))", desc
+        if jcc in ("jle", "jng"):
+            return f"(({lhs} == 0) || (({slhs} < 0) != (_fb != 0)))", desc
+        if jcc in ("jg", "jnle"):
+            return f"(({lhs} != 0) && (({slhs} < 0) == (_fb != 0)))", desc
         return None
 
     # ── and/or/xor: result-based, CF=0, OF=0 ──
@@ -2059,12 +2085,15 @@ class Lifter:
             if self.needs_af:
                 out.append(f"_af = (int)(((({dst}) ^ ({src}) ^ ({expr})) >> 4) & 1);")
         if self.needs_cf:
-            # CF must be computed from the pre-write operands.
+            # CF must be computed from the pre-write operands -- the source at the operand's width: an 8/16-bit form
+            # with a sign-extended imm8 (66 83 /x FF) comes with a 32-bit 0xFFFFFFFF, and `add ax, -1` with ax 5
+            # gave CF 0, `sub ax, -1` CF 1 for every ax
+            w = _operand_width(ops[0]) or 4
+            csrc = src if w >= 4 else f"((uint32_t)({src}) & {self._SNAP_MASK[w]})"
             if m == "add":
-                w = _operand_width(ops[0]) or 4
-                out.append(f"_cf = (int)((((uint64_t)({dst}) + (uint64_t)({src})) >> {w * 8}) & 1);")
+                out.append(f"_cf = (int)((((uint64_t)({dst}) + (uint64_t)({csrc})) >> {w * 8}) & 1);")
             elif m == "sub":
-                out.append(f"_cf = (int)((uint32_t)({dst}) < (uint32_t)({src}));")
+                out.append(f"_cf = (int)((uint32_t)({dst}) < (uint32_t)({csrc}));")
             else:
                 out.append("_cf = 0; /* logical op clears CF */")
         out.append(_fmt_operand_write(ops[0], expr))
@@ -2098,7 +2127,7 @@ class Lifter:
         if preserve_carry or self.needs_cf:
             # neg sets CF iff the operand was non-zero (neg/sbb sign-extract).
             out.append(f"_cf = (int)(({val}) != 0);")
-        out.append(_fmt_operand_write(ops[0], f"(uint32_t)(-(int32_t){val})"))
+        out.append(_fmt_operand_write(ops[0], f"(uint32_t)(0u - (uint32_t)({val}))"))   # (unsigned: -INT_MIN is undefined)
         out.append(self._result_snapshot(ops, "neg"))
         return out
 
@@ -2120,6 +2149,8 @@ class Lifter:
                     + " _fb = 0; /* sbb self (CF extend), OF clear */",
                     self._result_snapshot(ops, "sbb")]
         w = (_operand_width(ops[0]) or 4) * 8
+        if w < 32:   # (the source at the operand's width: a sign-extended imm8 is 0xFFFFFFFF, see _lift_alu_binop)
+            src = f"((uint32_t)({src}) & 0x{(1 << w) - 1:X}u)"
         af = (" _af = (int)(((%s ^ %s ^ (uint32_t)_t) >> 4) & 1);" % (dst, src)) if self.needs_af else ""
         # OF into _fb (the snapshot's free half here), for seto/jo.
         of = " _fb = (uint32_t)(((((uint32_t)(%s) ^ (uint32_t)(%s)) & ((uint32_t)(%s) ^ (uint32_t)_t)) >> %d) & 1);" % (dst, src, dst, w - 1)
@@ -2135,6 +2166,8 @@ class Lifter:
         dst = _fmt_operand_read(ops[0])
         src = _fmt_operand_read(ops[1])
         w = (_operand_width(ops[0]) or 4) * 8
+        if w < 32:   # (the source at the operand's width, as sbb's)
+            src = f"((uint32_t)({src}) & 0x{(1 << w) - 1:X}u)"
         af = (" _af = (int)(((%s ^ %s ^ (uint32_t)_t) >> 4) & 1);" % (dst, src)) if self.needs_af else ""
         of = " _fb = (uint32_t)(((~((uint32_t)(%s) ^ (uint32_t)(%s)) & ((uint32_t)(%s) ^ (uint32_t)_t)) >> %d) & 1);" % (dst, src, dst, w - 1)
         return ["{ uint64_t _t = (uint64_t)(%s) + (uint64_t)(%s) + (uint64_t)_cf;"
@@ -2290,13 +2323,24 @@ class Lifter:
             return [f"/* shift: bad operands */"]
         dst = _fmt_operand_read(ops[0])
         cnt = _fmt_operand_read(ops[1])
+        # A count from a register is masked to five bits, as x86 does: C leaves a shift of 32 or more undefined
+        # (and the compiler may assume it never happens). sar already does this; an immediate needs nothing.
+        if ops[1].type != "imm":
+            cnt = f"(({cnt}) & 31u)"
         out = []
+        w = (_operand_width(ops[0]) or 4) * 8
         if self.needs_cf:
-            w = (_operand_width(ops[0]) or 4) * 8
-            # CF is the last bit shifted out; a zero count leaves CF alone.
-            bit = f"({cnt}) - 1" if c_op == ">>" else f"{w} - ({cnt})"
-            out.append(f"if ({cnt}) _cf = (int)((({dst}) >> ({bit})) & 1);")
-        out.append(_fmt_operand_write(ops[0], f"{dst} {c_op} {cnt}"))
+            # CF is the last bit shifted out; a zero count leaves CF alone. shl of an 8/16-bit operand by its width
+            # or more shifted by a negative amount (C: undefined): bit w of the 64-bit shift is the same bit, 0 past it
+            if c_op == "<<" and w < 32:
+                out.append(f"if ({cnt}) _cf = (int)((((uint64_t)({dst}) << ({cnt})) >> {w}) & 1);")
+            else:
+                bit = f"({cnt}) - 1" if c_op == ">>" else f"{w} - ({cnt})"
+                out.append(f"if ({cnt}) _cf = (int)((({dst}) >> ({bit})) & 1);")
+        if c_op == "<<" and w < 32:   # (8/16 bits promote to int: a high bit shifted far overflowed it)
+            out.append(_fmt_operand_write(ops[0], f"(uint32_t)({dst}) << {cnt}"))
+        else:
+            out.append(_fmt_operand_write(ops[0], f"{dst} {c_op} {cnt}"))
         out.append(self._result_snapshot(ops, "shift"))
         return out
 
@@ -4028,9 +4072,126 @@ def _is_rep_compare(insn):
 # Black spent most of every frame in `mov ecx,[edx]; ...; jb` until the GPU
 # caught up. Its back edge gets RECOMP_SPIN, which yields now and then and,
 # when the same loop keeps going, sleeps briefly (recomp_spin_pause).
+#
+# A loop that reads a different place each time round is not waiting, it is
+# searching: `inc al; movzx ebp,al; cmp word [esi+ebp*2],imm; jb` walks a
+# table, `mov eax,[eax]; test eax,eax; jne` a list. Those had the same shape
+# and got RECOMP_SPIN too; a long search then slept its way through (Ninja
+# Gaiden Black's sub_002FB900 runs a million rounds a frame as a mission
+# ends: 10 pictures a second for seconds). So the places read must be the
+# same every round: no address may use a register the loop steps
+# (_spin_walks_memory).
 _SPIN_OK = frozenset({"mov", "movzx", "movsx", "cmp", "test", "and", "or",
                       "xor", "add", "sub", "lea", "inc", "dec", "shl", "shr",
                       "sar", "pause", "nop", "neg", "not"})
+
+
+_SPIN_REG = {part: full
+             for full, parts in (("eax", "eax ax al ah"), ("ebx", "ebx bx bl bh"),
+                                 ("ecx", "ecx cx cl ch"), ("edx", "edx dx dl dh"),
+                                 ("esi", "esi si"), ("edi", "edi di"),
+                                 ("ebp", "ebp bp"), ("esp", "esp sp"))
+             for part in parts.split()}
+
+
+def _spin_reg(name):
+    return _SPIN_REG.get((name or "").lower())
+
+
+def _spin_addr_regs(op):
+    return {r for r in (_spin_reg(op.mem_base), _spin_reg(op.mem_index)) if r}
+
+
+_SPIN_FULL = frozenset(_SPIN_REG.values())
+
+
+def _spin_walks_memory(insns):
+    """True when some address the loop reads differs from one round to the
+    next. The body is followed in order, each register's value kept as the
+    set of registers it is made from as they stood when the round began: a
+    register loaded anew from a fixed place is made from nothing
+    (`mov eax,[g]; mov eax,[eax+0x10]` waits on g->field), one that
+    arithmetic steps is made from itself (`inc al`), one loaded through
+    itself too (`mov eax,[eax]`; `mov ebx,eax; mov eax,[ebx+4]`). A register
+    varies when the loop writes it and what it is made from leads back to
+    such a register; an address must use none that does. A write to part of
+    a register (`mov al,[edx]`) leaves the rest as it was, which is not a
+    step: that is kept apart as "eax~"."""
+    made_from = {}                      # register -> registers at the round's start
+    written = set()
+    addresses = []                      # what each address read is made from
+
+    def value(reg):
+        return made_from.get(reg, {reg})
+
+    def of_address(op):
+        deps = set()
+        for r in _spin_addr_regs(op):
+            deps |= value(r)
+        return deps
+
+    def of_source(op):
+        if op.type == "reg":
+            r = _spin_reg(op.reg)
+            return set(value(r)) if r else set()
+        if op.type == "mem":
+            return of_address(op)
+        return set()
+
+    for ins in insns:
+        ops = list(ins.operands)
+        m = ins.mnemonic
+        if m != "lea":
+            for o in ops:
+                if o.type == "mem":
+                    addresses.append(of_address(o))
+        if m in ("cmp", "test", "nop", "pause") or not ops or ops[0].type != "reg":
+            continue
+        name = (ops[0].reg or "").lower()
+        dst = _spin_reg(name)
+        if not dst:
+            continue
+        whole = name in _SPIN_FULL      # al, ax: the rest of the register stays
+        srcs = ops[1:]
+        if m in ("mov", "movzx", "movsx", "lea"):
+            new = set()
+            for o in srcs:
+                new |= of_source(o)
+        elif m in ("xor", "sub") and srcs and srcs[0].type == "reg" \
+                and (srcs[0].reg or "").lower() == name:
+            new = set()                 # xor r,r: the same zero every round
+        else:
+            new = {x.rstrip("~") for x in value(dst)}   # inc, add...: steps itself
+            whole = True
+            for o in srcs:
+                new |= of_source(o)
+        if not whole:                   # (the rest kept: "eax~", unless a step this round made it)
+            new |= {dst + "~" if x == dst and dst not in written else x for x in value(dst)}
+        made_from[dst] = new
+        written.add(dst)
+
+    def plain(deps, but=None):          # the registers, a kept rest being its register
+        return {x.rstrip("~") for x in deps if x != but}
+
+    def leads_to_itself(r):
+        seen, todo = set(), [x for x in plain(value(r), r + "~") if x in written]
+        while todo:
+            x = todo.pop()
+            if x == r:
+                return True
+            if x not in seen:
+                seen.add(x)
+                todo.extend(y for y in plain(value(x), x + "~") if y in written)
+        return False
+
+    stepping = {r for r in written if leads_to_itself(r)}
+    varying = set(stepping)             # and every register made, through others, from one that steps
+    while True:
+        more = {r for r in written - varying if plain(value(r), r + "~") & varying}
+        if not more:
+            break
+        varying |= more
+    return any(plain(deps) & varying for deps in addresses)
 
 
 def _is_spin_block(insns):
@@ -4040,7 +4201,8 @@ def _is_spin_block(insns):
     if not last.is_cond_jump or last.jump_target != insns[0].address:
         return False
     reads_mem = False
-    for ins in insns[:-1]:
+    body = insns[:-1]
+    for ins in body:
         m = ins.mnemonic
         if (ins.is_branch or ins.is_call or ins.is_ret or m not in _SPIN_OK):
             return False
@@ -4049,7 +4211,9 @@ def _is_spin_block(insns):
             return False            # a store: real work, not a wait
         if m != "lea" and any(o.type == "mem" for o in ops):
             reads_mem = True
-    return reads_mem
+    if not reads_mem:
+        return False
+    return not _spin_walks_memory(body)   # another place each round: a search
 
 
 def lift_basic_block(lifter, bb, flag_state=None):

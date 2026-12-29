@@ -8,10 +8,11 @@
 // 5.1 by Audio Output, on Auto when the default output device has six channels or more (the title is told its
 // speakers are surround, and mixes for them); NGB_AUDIO_CHANNELS=2 or 6 overrides it. NGB_DSOUND_LOG=1 logs the
 // calls as they first come (2 every volume change too, 3 every Lock); NGB_DSOUND_WAV=<file> writes what plays
-// (48 kHz, 16-bit); NGB_DSOUND_REVERB=0 leaves the reverb out, NGB_DSOUND_XTALK=1 adds the crosstalk effect (comparing).
+// (48 kHz, 16-bit); NGB_DSOUND_REVERB=0 leaves the reverb out, NGB_DSOUND_XTALK=0 the crosstalk effect ("Console": comparing).
 #include <SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -71,6 +72,7 @@ constexpr uint32_t kDsErrInvalidCall = 0x88780032u, kEFail = 0x80004005u;
 std::atomic<int> g_positional{2};
 // "Mixed" (Positional Audio 3): the filters' share of each ear, the rest "Clear"'s level -- the filters' cues for
 // where a sound is (behind, to the side) with less of their dullness (#126). NGB_POS_MIX=0..1 sets it, for tuning.
+// (Taken out in 0.9.83 and back in 0.9.84: heard as brighter and nearer the newer consoles than "Console", #270.)
 float g_pos_mix = 0.5f;
 // "Mixed"'s level half by the sound's direction (EarPair::mixpan): the far ear 6 dB down for a sound straight to one
 // side. Clear's levels -- the filters' strengths, a few dB apart and least in the bass -- left the hooves and footsteps
@@ -146,6 +148,7 @@ struct Voice {
     // 3D
     bool is3d = false;
     float p[3] = {}, min_dist = 1, max_dist = 1e9f, rolloff = 1;
+    float vel[3] = {}, distance_factor = 1;  // SetVelocity (the title's: its movement over the last game frame)
     float lf = 1, hf = 1, room = 1;  // I3DL2 source (not set by this title: the defaults)
     // the filter (SetFilter, DLS2 mode): the sound chip's state variable low pass, per channel
     bool lpf = false;
@@ -163,9 +166,10 @@ struct Voice {
     // SetNotificationPositions: frames, and the events set when play reaches them (DSBPN_OFFSETSTOP: at the stop)
     std::vector<std::pair<uint32_t, uint32_t>> notify;
     uint32_t notify_stop = 0;
-    // the ADPCM block last decoded
-    int64_t block = -1;
-    int16_t decoded[65 * 2];
+    // the last two ADPCM blocks decoded (the interpolator reads frames on both sides of a block's edge)
+    int64_t block[2] = {-1, -1};
+    int16_t decoded[2][65 * 2];
+    uint8_t block_next = 0;
 };
 
 std::recursive_mutex g_lock;
@@ -178,10 +182,13 @@ std::vector<uint32_t> g_free_objects;  // released buffers' objects, for the nex
 std::multimap<uint32_t, uint32_t> g_spare_memory;
 std::vector<uint32_t> g_events;        // notifications reached, set at the next DirectSoundDoWork (the title's thread)
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+float g_listener_vel[3] = {};
 // IDirectSound_SetMixBinHeadroom: a step halves the bin; the library starts bins 0..30 at 1 and 31 at 0
 uint8_t g_bin_headroom[32] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                               1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
 uint32_t g_ds = 0;
+std::vector<float> g_oneshot;  // dsound_hle_play_pcm's sound, at 48 kHz; g_oneshot_pos: how much has played
+size_t g_oneshot_pos = 0;
 bool g_started = false;
 FILE* g_wav = nullptr;
 uint32_t g_wav_frames = 0;
@@ -232,11 +239,14 @@ float Sample(Voice& v, uint32_t f, int c) {
     c = std::min<int>(c, v.channels - 1);
     if (v.tag == 0x69) {
         int64_t at = int64_t(v.data) + int64_t(f / kAdpcmFrames) * 36 * v.channels;
-        if (at != v.block) {
-            DecodeBlock(static_cast<const uint8_t*>(HostPtr(uint32_t(at))), std::min<int>(v.channels, 2), v.decoded);
-            v.block = at;
+        int k = at == v.block[0] ? 0 : at == v.block[1] ? 1 : -1;
+        if (k < 0) {
+            k = v.block_next;
+            v.block_next ^= 1;
+            DecodeBlock(static_cast<const uint8_t*>(HostPtr(uint32_t(at))), std::min<int>(v.channels, 2), v.decoded[k]);
+            v.block[k] = at;
         }
-        return v.decoded[(f % kAdpcmFrames) * v.channels + c] / 32768.0f;
+        return v.decoded[k][(f % kAdpcmFrames) * v.channels + c] / 32768.0f;
     }
     const uint8_t* p = static_cast<const uint8_t*>(HostPtr(v.data));
     if (v.bits == 8) return (p[f * v.align + c] - 128) / 128.0f;
@@ -390,10 +400,10 @@ struct Reverb {
 // SCDA-XBERecomp has it from the image: each side of a pair takes the other side's output of 11 samples before
 // through a one pole filter, -0.77 of it at low frequencies -- what keeps the HRTF's two ears apart on speakers
 // (the filters give the far ear the more bass, this takes it back out of the near one). It runs on the reverb
-// as well, which the image writes into the same bins. Off unless NGB_DSOUND_XTALK=1, and then for "Console" alone:
-// 0.9.40 ran it, and its bass came out mostly out of phase between the speakers (#126); xemu running the image on
-// its DSP sounds as "Console" does without it (level, width and tone within 0.3 dB over the attract demo), so the
-// library leaves it switched off there or never reaches it.
+// as well, which the image writes into the same bins. "Console" alone (NGB_DSOUND_XTALK=0 leaves it out): against a
+// capture of a console (Chapter 1's opening, #270) the bass is 17 dB wider than "Console" without it -- the effect's
+// own figure -- and with it 7 to 10 dB of that comes back, the tone unchanged. (0.9.40 ran it too, with the taps
+// read as plain bytes, whose far ear has 12 dB more bass than the near one: its bass came out mostly out of phase.)
 struct CrossFeed {
     static constexpr uint32_t kDelay = 11;
     static constexpr float kPole = 0.924f, kFeed = -0.0585f;  // image coefficients 0x7645A1, 0xF88313
@@ -446,8 +456,33 @@ uint32_t HrtfEntry(float azimuth, float elevation) {
     return static_cast<const uint16_t*>(HostPtr(g_hrtf_index))[a * kHrtfElevations + e];
 }
 
+// A filter tap as the sound chip reads it (for "Console"): a small float, the sign, 3 bits of exponent and 4 of
+// mantissa, in 2048ths -- 0x01 is 1/2048, 0x40 1/16, 0x7F 31/32. Read so, the table's filters are the plausible
+// ones: the near ear flat, the far ear delayed and dulled, a few dB below unity. "Clear" and "Mixed" were made by ear
+// from the taps read as plain sign and magnitude in 128ths (a different shape: more bass, the near ear quieter than
+// the far one for a sound to the side) and keep that reading.
+float ChipTap(uint8_t b) {
+    int e = (b >> 4) & 7, m = b & 15;
+    float v = float(e ? (16 + m) << (e - 1) : m) / 2048.0f;
+    return b & 0x80 ? -v : v;
+}
+
+// "Console"'s filters brought up to the loudness of "Mixed" (#270): the filters as the chip reads them are 9 to 20 dB
+// down by direction, and the 3D sounds came out about 5 dB below "Mixed" against the music (a chest opened in a
+// cave: -22 dB peak against -17). Measured on the 3D sounds alone over that scene, +9.5 dB on the filters puts them
+// level with "Mixed" (+10: 0.4 dB over); the differences between directions stay. NGB_DSOUND_CHIP_GAIN=<dB> sets it
+// instead (0: the chip's own level, as 0.9.81-0.9.82).
+float ChipGain() {
+    static const float gain = [] {
+        const char* g = std::getenv("NGB_DSOUND_CHIP_GAIN");
+        float db = g && *g ? float(std::atof(g)) : 9.5f;
+        return std::isfinite(db) ? std::pow(10.0f, std::clamp(db, -60.0f, 30.0f) / 20.0f) : 1.0f;
+    }();
+    return gain;
+}
+
 // the two ears' filters for a direction: the table's far ear is the left for a sound on the right
-EarPair Ears(float azimuth, float elevation) {
+EarPair Ears(float azimuth, float elevation, bool chip) {
     EarPair p;
     if (!(std::fabs(azimuth) <= 180) || !(std::fabs(elevation) <= 90)) return p;
     const uint8_t* f = static_cast<const uint8_t*>(HostPtr(g_hrtf_filters)) + HrtfEntry(azimuth, elevation) * 32u;
@@ -455,7 +490,8 @@ EarPair Ears(float azimuth, float elevation) {
     for (int k = 0; k < 2; k++) {
         const uint8_t* t = f + k * 32;
         Ear& ear = p.e[k == 0 ? far : 1 - far];
-        for (int i = 0; i < kHrtfTaps; i++) ear.tap[i] = (t[i] & 0x80 ? -float(t[i] & 0x7F) : float(t[i])) / 128.0f;
+        for (int i = 0; i < kHrtfTaps; i++)
+            ear.tap[i] = chip ? ChipTap(t[i]) * ChipGain() : (t[i] & 0x80 ? -float(t[i] & 0x7F) : float(t[i])) / 128.0f;
         ear.delay = t[31];
         for (int i = 1; i < kHrtfTaps; i++)
             if (std::fabs(ear.tap[i]) > std::fabs(ear.tap[ear.peak])) ear.peak = i;
@@ -533,6 +569,29 @@ Place Locate(const Voice& v) {
     return at;
 }
 
+// Doppler, as the console's DirectSound library works it out for a 3D voice (in every Positional Audio choice: the
+// console shifts the pitch before its filters): the source's speed away from the listener -- its velocity less the
+// listener's, along the line from the listener to it -- times the distance factor (the doppler factors are the
+// library's 1), as a pitch of 4096 log2(1 - x / 342) in 4096ths of an octave, rounded; +4096 from x <= -342 and
+// -32767 from x >= 342. The voice's own pitch (4096 log2 of its rate over 48 kHz) adds it, and the sum stays within
+// -32767..8191. The title sets the velocities as its movement over one game frame, so the shift is small except for
+// what moves fast.
+double DopplerRate(const Voice& v, double rate) {
+    if (!v.is3d || !(rate > 0)) return rate;
+    float d[3] = {v.p[0] - g_listener[0], v.p[1] - g_listener[1], v.p[2] - g_listener[2]};
+    float len = std::sqrt(Dot(d, d));
+    if (len <= 0) return rate;
+    float rel[3] = {v.vel[0] - g_listener_vel[0], v.vel[1] - g_listener_vel[1], v.vel[2] - g_listener_vel[2]};
+    float x = Dot(rel, d) / len * v.distance_factor;
+    int shift;
+    if (x == 0 || !std::isfinite(x)) return rate;
+    if (x >= 342.0f) shift = -32767;
+    else if (x <= -342.0f) shift = 4096;
+    else shift = int(std::lrint(4096.0 * std::log2(1.0 - x * (1.0 / 342.0))));
+    double pitch = std::clamp(4096.0 * std::log2(rate) + shift, -32767.0, 8191.0);
+    return std::exp2(pitch / 4096.0);
+}
+
 // a 3D voice's level in a bin besides its distance: the 3D submixes' pairs and the centre take their shares
 float BinScale(const Place& at, uint32_t bin) {
     if (!at.on) return 1.0f;
@@ -592,6 +651,8 @@ void Reached(uint32_t ev) { g_events.push_back(ev); }
 // the voice's frame at its position and the one after it, none once it stopped
 struct Cursor {
     uint32_t f, next;
+    uint32_t start, end;  // the frames that play: the loop's (looping) or the buffer's
+    bool loop;
 };
 std::optional<Cursor> BufferFrame(Voice& v) {
     uint32_t f = uint32_t(v.pos), end = FramesOf(v, v.bytes), start = 0;
@@ -610,7 +671,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
         if (f >= end) f = start, v.pos = start;
     }
     if (!v.data) return std::nullopt;
-    Cursor at = {f, f};
+    Cursor at = {f, f, start, end, v.looping && end > start};
     if (f + 1 < end) at.next = f + 1;
     else if (v.looping) at.next = start;
     return at;
@@ -626,13 +687,58 @@ float RunFilter(Voice& v, int c, float x) {
     return std::clamp(v.sv_l[c], -1.0f, 1.0f);
 }
 
+// The frame k frames from the cursor's, through the loop; -1 where there is none (before the start, past the end).
+// (Before the first frame of a buffer that loops from its start: the loop's last frames, the ones played just
+// before -- a stream's ring wraps there.)
+int64_t FrameAt(const Cursor& at, int k) {
+    int64_t i = int64_t(at.f) + k, len = int64_t(at.end) - at.start;
+    if (i >= int64_t(at.end)) {
+        if (!at.loop) return -1;
+        i = at.start + (i - at.end) % len;
+    } else if (i < 0) {
+        if (!at.loop || at.start) return -1;
+        i = at.end - 1 - (-i - 1) % len;
+    }
+    return i;
+}
+
+// The sound chip's resampler interpolates through eight frames around the position (three before, four after),
+// where a straight line between two dulled the top octave and let aliasing through on pitched-down sounds. Lagrange
+// weights for the fraction t: w_k = prod_{j != k} (t - j) / (k - j), k and j in -3..4.
 void ReadFrame(Voice& v, const Cursor& at, float x[2]) {
     float t = float(v.pos - std::floor(v.pos));
-    for (int c = 0; c < 2; c++) {
-        float now = Sample(v, at.f, c);
-        x[c] = now + (Sample(v, at.next, c) - now) * t;
-        if (v.lpf) x[c] = RunFilter(v, c, x[c]);
+    int chans = std::min<int>(std::max<int>(v.channels, 1), 2);
+    if (t == 0.0f) {  // on a frame: the frame itself
+        for (int c = 0; c < chans; c++) x[c] = Sample(v, at.f, c);
+    } else {
+        // the denominators are the same for every t: their reciprocals once; the numerators from the products of
+        // (t - j) before and after each tap
+        static const auto inv = [] {
+            std::array<float, 8> d{};
+            for (int k = -3; k <= 4; k++) {
+                double p = 1.0;
+                for (int j = -3; j <= 4; j++)
+                    if (j != k) p *= double(k - j);
+                d[k + 3] = float(1.0 / p);
+            }
+            return d;
+        }();
+        float d[8], before[8], after[8], w[8];
+        for (int k = 0; k < 8; k++) d[k] = t - float(k - 3);
+        before[0] = after[7] = 1.0f;
+        for (int k = 1; k < 8; k++) before[k] = before[k - 1] * d[k - 1];
+        for (int k = 6; k >= 0; k--) after[k] = after[k + 1] * d[k + 1];
+        for (int k = 0; k < 8; k++) w[k] = before[k] * after[k] * inv[k];
+        x[0] = x[1] = 0.0f;
+        for (int k = -3; k <= 4; k++) {
+            int64_t f = FrameAt(at, k);
+            if (f < 0) continue;
+            for (int c = 0; c < chans; c++) x[c] += w[k + 3] * Sample(v, uint32_t(f), c);
+        }
     }
+    if (chans == 1) x[1] = x[0];
+    for (int c = 0; c < 2; c++)
+        if (v.lpf) x[c] = RunFilter(v, c, x[c]);
 }
 
 // a mono 3D voice through one ear's filter (or its "Clear" level, or both: "Mixed"), from its recent samples
@@ -649,13 +755,15 @@ float EarOut(const Voice& v, const Ear& e, float pan, float norm, int mode) {
 
 // adds the voice to the lanes and its reverb share to the send
 void MixVoice(Voice& v, float* out, float* send, uint32_t frames, int mode) {
+    // the decoded blocks kept for this block of output only: a ring the title refills in place is decoded again
+    v.block[0] = v.block[1] = -1;
     Place at = Locate(v);
     float g[2][kLanes], w[2];
     Levels(v, at, g, w);
     bool ears = at.on && v.channels == 1 && mode != 0 && g_hrtf_index;
     EarPair now, then;
     if (ears) {
-        now = Ears(at.azimuth, at.elevation);
+        now = Ears(at.azimuth, at.elevation, mode == 1);
         then = v.has_hrtf ? v.hrtf : now;
     }
     if (!v.has_gain) {
@@ -666,7 +774,7 @@ void MixVoice(Voice& v, float* out, float* send, uint32_t frames, int mode) {
     float dg[2][kLanes], dw[2] = {(w[0] - v.send_gain[0]) / frames, (w[1] - v.send_gain[1]) / frames};
     for (int c = 0; c < 2; c++)
         for (uint32_t k = 0; k < kLanes; k++) dg[c][k] = (g[c][k] - v.gain[c][k]) / float(frames);
-    double rate = double(v.freq ? v.freq : v.rate) / kRate;
+    double rate = DopplerRate(v, double(v.freq ? v.freq : v.rate) / kRate);
     for (uint32_t i = 0; i < frames; i++) {
         std::optional<Cursor> cur = BufferFrame(v);
         if (!cur) break;
@@ -725,12 +833,23 @@ void Render(float* out, uint32_t frames) {
     {
         std::lock_guard<std::recursive_mutex> lock(g_lock);
         int mode = g_positional.load();
+        // NGB_DSOUND_ONLY=3d or 2d: those voices alone (measuring the 3D sounds' level against another choice's)
+        static const int only = [] {
+            const char* o = std::getenv("NGB_DSOUND_ONLY");
+            return !o ? 0 : (o[0] == '3') ? 3 : (o[0] == '2') ? 2 : 0;
+        }();
         for (auto& [obj, v] : g_voices)
-            if (v.playing) MixVoice(v, lanes.data(), send.data(), frames, mode);
+            if (v.playing && (!only || (only == 3) == v.is3d)) MixVoice(v, lanes.data(), send.data(), frames, mode);
+        // a sound of the recomp's own (dsound_hle_play_pcm), on the front pair
+        for (uint32_t i = 0; i < frames && g_oneshot_pos < g_oneshot.size(); i++) {
+            const float v = g_oneshot[g_oneshot_pos++];
+            lanes[size_t(i) * kLanes + kBinFrontLeft] += v;
+            lanes[size_t(i) * kLanes + kBinFrontRight] += v;
+        }
         static const bool reverb = !(std::getenv("NGB_DSOUND_REVERB") && *std::getenv("NGB_DSOUND_REVERB") == '0');
         if (reverb) g_reverb.Run(send.data(), lanes.data(), frames);
     }
-    static const bool xtalk = std::getenv("NGB_DSOUND_XTALK") && *std::getenv("NGB_DSOUND_XTALK") == '1';
+    static const bool xtalk = !(std::getenv("NGB_DSOUND_XTALK") && *std::getenv("NGB_DSOUND_XTALK") == '0');
     for (uint32_t i = 0; xtalk && g_positional.load() == 1 && i < frames; i++) {
         float* m = &lanes[size_t(i) * kLanes];
         g_front_feed.Run(m[kBinCrosstalkFrontLeft], m[kBinCrosstalkFrontRight]);
@@ -752,9 +871,13 @@ void Render(float* out, uint32_t frames) {
     }
     for (uint32_t i = 0; i < frames; i++) {
         const float* m = &lanes[size_t(i) * kLanes];
+        // the centre and the back pairs at -3 dB, as the console folds them for two speakers (the back pairs were
+        // added at full level)
         float c = 0.70710678f * m[kBinCentre];
-        float l = m[kBinFrontLeft] + m[kBinBackLeft] + m[kBinCrosstalkFrontLeft] + m[kBinCrosstalkBackLeft] + c;
-        float r = m[kBinFrontRight] + m[kBinBackRight] + m[kBinCrosstalkFrontRight] + m[kBinCrosstalkBackRight] + c;
+        float l = m[kBinFrontLeft] + m[kBinCrosstalkFrontLeft] + c +
+                  0.70710678f * (m[kBinBackLeft] + m[kBinCrosstalkBackLeft]);
+        float r = m[kBinFrontRight] + m[kBinCrosstalkFrontRight] + c +
+                  0.70710678f * (m[kBinBackRight] + m[kBinCrosstalkBackRight]);
         out[i * 2] = std::clamp(l, -1.0f, 1.0f);
         out[i * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
     }
@@ -1007,6 +1130,22 @@ extern "C" void dsound_hle_set_positional(int mode) {
     g_positional = std::clamp(mode, 0, 3);
 }
 // before the title's DirectSoundCreate: Audio Output (0 auto, 1 stereo, 2 5.1)
+// A sound of the recomp's own, mono 16-bit at rate, at gain (src/costume_menu.c: a voice line as the cursed costume
+// is chosen); it replaces one still playing.
+extern "C" void dsound_hle_play_pcm(const int16_t* pcm, uint32_t n, uint32_t rate, float gain) {
+    if (!pcm || !n || rate < 4000 || rate > 96000 || n > (1u << 24)) return;   // (a voice line: a few seconds)
+    std::vector<float> out(size_t(uint64_t(n) * kRate / rate));
+    for (size_t i = 0; i < out.size(); i++) {
+        const double at = double(i) * rate / kRate;
+        const size_t k = size_t(at);
+        const float t = float(at - double(k)), a = pcm[std::min<size_t>(k, n - 1)], b = pcm[std::min<size_t>(k + 1, n - 1)];
+        out[i] = (a + (b - a) * t) / 32768.0f * gain;
+    }
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_oneshot.swap(out);
+    g_oneshot_pos = 0;
+}
+
 extern "C" void dsound_hle_set_output(int choice) { g_output_choice = std::clamp(choice, 0, 2); }
 // the program's HRTF tables (DirectSoundUseFullHRTF's), for Positional Audio
 extern "C" void dsound_hle_set_hrtf_tables(uint32_t index, uint32_t filters) {
@@ -1039,7 +1178,9 @@ extern "C" int dsound_hle_call(int fn, uint32_t va, const uint32_t* a, uint32_t*
     case DSF_IDirectSound_Release:
     case DSF_DirectSoundUseFullHRTF:
     case DSF_IDirectSound_CommitDeferredSettings:  // the settings apply as they come
-    case DSF_IDirectSound_SetVelocity:             // no Doppler
+        return 1;
+    case DSF_IDirectSound_SetVelocity:
+        for (int i = 0; i < 3; i++) g_listener_vel[i] = F32(a[1 + i]);
         return 1;
     case DSF_IDirectSound_GetSpeakerConfig:
         // DSSPEAKER_SURROUND with DSSPEAKER_ENABLE_AC3 (the dashboard's Dolby Digital) on 5.1, else DSSPEAKER_STEREO
@@ -1102,7 +1243,7 @@ extern "C" int dsound_hle_call(int fn, uint32_t va, const uint32_t* a, uint32_t*
         v.bytes = v.loop_len = a[2];
         v.loop_start = 0;
         v.pos = 0;
-        v.block = -1;
+        v.block[0] = v.block[1] = -1;
         return 1;
     case DSF_IDirectSoundBuffer_Play:
         v.playing = true;
@@ -1225,8 +1366,11 @@ extern "C" int dsound_hle_call(int fn, uint32_t va, const uint32_t* a, uint32_t*
     case DSF_IDirectSoundBuffer_SetRolloffFactor:
         v.rolloff = F32(a[1]);
         return 1;
-    case DSF_IDirectSoundBuffer_SetVelocity:       // no Doppler
-    case DSF_IDirectSoundBuffer_SetDistanceFactor:  // the units: Doppler only
+    case DSF_IDirectSoundBuffer_SetVelocity:
+        for (int i = 0; i < 3; i++) v.vel[i] = F32(a[1 + i]);
+        return 1;
+    case DSF_IDirectSoundBuffer_SetDistanceFactor:  // metres to a unit: Doppler only
+        v.distance_factor = F32(a[1]);
         return 1;
     default:
         return 0;

@@ -72,6 +72,8 @@ Test runs must never touch the user's own data or desktop:
 - **Never the real saves or settings** (`~/.local/share/NinjaGaidenBlack`, `~/.config/NinjaGaidenBlack`).
   Copy what you need into a scratch folder and point the game there: `NGB_SAVE_DIR`,
   `XDG_CONFIG_HOME`, `NGB_GAME_DIR`; `NGB_NO_SETTINGS=1` skips the settings screen.
+- **No icons in the real home**: on Linux the game writes its icon to `$XDG_DATA_HOME/icons` (default
+  `~/.local/share/icons`). Set `NGB_NO_ICON=1`, or give the run a private `XDG_DATA_HOME` (and `HOME`).
 - **No sound**: `SDL_AUDIODRIVER=dummy` and `NGB_AUDIO=0` (under Proton only the latter reaches the game).
   With `NGB_AUDIO=0` the mixer still runs on a timer, so `NGB_DSOUND_WAV=<file>` records what would play.
   For timing, record that way: SDL's dummy output pulls about 5% faster than 48 kHz (it sleeps in whole
@@ -90,13 +92,23 @@ Driving and watching a headless run:
   (find it in the game's environment; never `:0`) for keys and the mouse.
 - `RECOMP_PAD_HOST=<file>`: a virtual controller SDL takes for a real one, the only one opened while
   it is there (the machine's own pads are left out). Lines appended: `<button>[+<button>...][:<hold ms>]`
-  (`a b x y lb rb lt rt start back ls rs up down left right`), 200 ms apart, or right after the previous
+  (`a b x y lb rb lt rt start back ls rs up down left right`, and the sticks: `lsl lsr lsu lsd rsl rsr rsu rsd`,
+  all the way or by a percentage, `rsr30`), 200 ms apart, or right after the previous
   one when the line starts with `&` (hold one, then add a second). Unlike `RECOMP_PAD_LIVE` it reaches
   the recomp's own pages and the button bindings; the log shows `PAD: title gets ...`, what the game
   is handed after the bindings, as it changes.
 - `NV2A_CAPTURE=<prefix>` and `NV2A_CAPTURE_EVERY=<n>`: a PPM of the presented picture every n
   frames. Keep `render_scale` low in test settings, or the captures fill `/tmp`.
 - `NV2A_FPS_LOG=1`: frame rate, and `[LAT]` presentation timing.
+- `NV2A_FLIP_WAIT_MS=<ms>` (4 by default, up to 40): how long each vblank tick waits for the title's flip
+  before it goes on without it (#244, #288). `NGB_TEST_SWAP_BURN_US=<us>[:<up to us more>[:<spike us>:<n>]]`
+  keeps the game thread busy that long each frame (and that much longer for one frame in n), standing in for a
+  slower CPU.
+- `NGB_TEST_PICTURE_BURN_US=<us>[:<spike us>:<n>]`: with Display > Frame Rate on, each picture takes that much longer
+  to make (one in n the spike instead), for how its rate falls on a slower PC (#369); `NGB_TEST_RENDER_BURN_US=<us>` the same on the
+  Multithreaded Renderer's thread, at a picture's end; `NGB_TEST_RENDER_BURN_FIRST_US=<us>` before its first batch. `NGB_TEST_PUSH_KB=<n>`: a push buffer of n KB
+  (a power of two up to 4096, four kick-offs at least; 2048 with the Multithreaded Renderer, else the title's 1024), a small one filled by a
+  light scene as a heavy one fills the usual one.
 - `NV2A_PACE_LOG=1`: every 2 s, how the frames are paced (`[PACE]`): the vblank's lateness, the flip releases
   and stalls, the guest's naps polling the GPU, the software-method interrupts, why the PFIFO thread was idle
   (no commands, a flip, held at the Multithreaded Renderer's gate...), and with that renderer its hand-overs
@@ -129,8 +141,12 @@ Driving and watching a headless run:
   `RECOMP_PAD_LIVE`: a stray Start in play opens the pause menu and the pad cannot close it.
 - The attract demo plays out a little differently on every run: compare captures by what they show
   (counts, colours over a region), not frame by frame against another run.
+- `NGB_TEST_DIE=<file>`: Ryu's health to nothing once when the file appears (a Game Over, or the Talisman of
+  Rebirth's revival), the game's own check kept right; poking the health directly sends the game back to the title.
 - `NGB_CHEATS=1000` (infinite health) keeps a scripted walk alive; `NGB_D3D_SHADERDUMP=<dir>` writes every
   shader made (file names match a trace's `shaders` field).
+- Android: `NGB_TEST_GPU_BOTH=1` in `env.txt` shows Graphics > GPU Driver on an Adreno whose own driver lacks the
+  renderer's features (where only Turnip works), to test the row and its start marker (`src/android_gpu.c`).
 - `NGB_MODE_LOG=2` (2D-screen decisions per frame), `NGB_HUD_GROUP_TRACE=1` (HUD placement),
   `NGB_MOUSE_LOG=1`, `NGB_MOVIE_LOG=1`.
 - `kill -USR1 <pid>`: the guest thread's backtrace and registers (not gdb: it swallows the
@@ -145,5 +161,7 @@ Driving and watching a headless run:
 - A behaviour change gets checked in a headless run — measured (positions, timings, logs), not
   assumed — at the aspect ratios it touches (4:3, 16:9, 16:10, 21:9, 32:9).
 - Commits are small and describe the change; no build output, captures or game data in them.
+- Commit messages and credit follow [CONTRIBUTING.md](CONTRIBUTING.md#code): the area first, the
+  issue named, and no AI or LLM tool credited.
 - Shell scripts that loop over word lists should run under bash (`zsh` does not split `$var`), and
   a `pgrep -f` pattern matches its own command line.

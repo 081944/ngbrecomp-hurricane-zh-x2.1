@@ -20,6 +20,7 @@
 
 #define D3D_FUNCS_TABLE
 #include "d3d_funcs.h"
+#include "ingame_menu.h"
 
 typedef int (*D3dHandler)(void);
 D3dHandler d3d_handlers[D3DF_COUNT];   /* filled by the renderer when it is on */
@@ -171,6 +172,16 @@ static int s_cpu_load = -1;
 #include <x86intrin.h>
 static inline uint64_t host_cycles(void) { return __rdtsc(); }
 #define HOST_CYCLES 1
+#elif defined(__aarch64__)
+/* (the virtual counter, readable at user level: a Pixel 4a has no vDSO clock, and the system calls these
+ * took a third of the title thread's time) */
+static inline uint64_t host_cycles(void)
+{
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+}
+#define HOST_CYCLES 1
 #else
 static inline uint64_t host_cycles(void) { return xbox_ReadTimeStampCounter(); }
 #define HOST_CYCLES 0
@@ -184,7 +195,7 @@ static void load_calibrate(void)
     if (!c0) {
         c0 = c;
         t0 = t;
-    } else if (c - c0 > 100000000ull) {   /* over a tenth of a second or so: the ratio is good */
+    } else if (c - c0 > 100000000ull || t - t0 > 73333333ull) {   /* over a tenth of a second or so: the ratio is good */
         s_title_per_cycle = (double)(t - t0) / (double)(c - c0);
     }
 #endif
@@ -231,6 +242,16 @@ static inline void span_leave(void)
         host_end(s_span_t0);
 }
 
+/* src/native_fps.c: the pictures between the ticks, out of the load like a Direct3D call (the Direct3D calls in them
+ * not taken out twice) */
+void ngb_load_span(int on)
+{
+    if (on)
+        span_enter();
+    else
+        span_leave();
+}
+
 /* The title's CPU load as it ended the frame (sub_0030E140 writes it before presenting), at most 80%:
  * under the limits it sheds work at (90 to 95%: the HUD, the shadow map's quality) -- as the GPU's
  * share is reported as nothing (ngb_gpu_frame_reached). */
@@ -251,6 +272,24 @@ int d3d_hook(int fn)
         s_frame_thread = 1;
         recomp_load_sample(RECOMP_LOAD_GAME);   /* the threads' CPU time in the log every five seconds */
         recomp_load_report();
+        {   /* NGB_TEST_SWAP_BURN_US=<us>[:<up to us more>[:<spike us>:<n>]]: the game thread kept busy that long each
+             * frame, and that much longer for one frame in n, a test standing in for a slower CPU (#288) */
+            static int burn = -1, more, spike, every;
+            if (burn < 0) {
+                const char *e = getenv("NGB_TEST_SWAP_BURN_US");
+                burn = more = spike = every = 0;
+                if (e)
+                    sscanf(e, "%d:%d:%d:%d", &burn, &more, &spike, &every);
+            }
+            if (burn > 0) {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                long long until = ts.tv_sec * 1000000LL + ts.tv_nsec / 1000 + burn + (more > 0 ? rand() % more : 0) +
+                                  (every > 0 && rand() % every == 0 ? spike : 0);
+                do clock_gettime(CLOCK_MONOTONIC, &ts);
+                while (ts.tv_sec * 1000000LL + ts.tv_nsec / 1000 < until);
+            }
+        }
     }
     if (s_hle < 0) {
         const char *e = getenv("NGB_RENDERER");
@@ -276,10 +315,24 @@ int d3d_hook(int fn)
      * (Direct3D_CreateDevice takes 0x3D9588 as set), in the title's own buffer. NGB_D3D_KICKOFF_KB=n another
      * size, 0 the title's. */
     if (fn == D3DF_Direct3D_CreateDevice) {
-        int ngb_pc_setting(int which);
         const char *thread = getenv("NGB_D3D_THREAD"), *k = getenv("NGB_D3D_KICKOFF_KB");
-        int threaded = thread ? strcmp(thread, "0") != 0 : ngb_pc_setting(30) != 0;   /* (as src/d3d/hle.cpp) */
+        const char *interp = getenv("NGB_INTERP");   /* Frame Interpolation starts the recording too (as src/d3d/hle.cpp; */
+        int interp_on = interp ? strcmp(interp, "0") != 0 : ngb_pc_setting(45) != 0 || ngb_pc_setting(65) != 0;   /* turned on later, 32 KB) */
+        int threaded = thread ? strcmp(thread, "0") != 0 : ngb_pc_setting(30) != 0 || interp_on;
+        /* 2 MB of push buffer for the title's 1 (#369). With Frame Rate on the scene is walked two or more times a
+         * tick with no wait for the drawing between: a heavy one writes about 0.5 MB each time, and the second walk
+         * slept in D3D_BlockOnTime until the render thread was through the first (5 ms and more on a 6-core PC, taken
+         * for what a picture costs: down to 60). The buffer is allocated once, in memory with 25 MB to spare.
+         * NGB_TEST_PUSH_KB=<n>: n KB, a power of two and four kick-offs at least (a small one a light scene fills). */
+        const char *ring = getenv("NGB_TEST_PUSH_KB");
+        const unsigned ring_kb = ring ? (unsigned)atoi(ring) : threaded && s_hle > 0 ? 2048 : 0;
+        if (ring_kb <= 4096 && !(ring_kb & (ring_kb - 1)) && ring_kb * 1024u >= 4 * MEM32(0x3D9588)) {
+            fprintf(stderr, "[D3D] push buffer of %u KB (the title's %u)\n", ring_kb, MEM32(0x3D958C) / 1024);
+            MEM32(0x3D958C) = ring_kb * 1024u;
+        }
         unsigned kb = k ? (unsigned)atoi(k) : threaded && s_hle > 0 ? 256 : 0;   /* (only with the port's renderer) */
+        if (!k && kb * 4096u > MEM32(0x3D958C))              /* (a smaller buffer asked for) */
+            kb = MEM32(0x3D958C) / 4096u;
         if (kb >= 4 && kb <= 512 && kb * 1024u > MEM32(0x3D9588) && kb * 1024u * 4 <= MEM32(0x3D958C)) {
             fprintf(stderr, "[D3D] kick-off every %u KB (the title's %u)\n", kb, MEM32(0x3D9588) / 1024);
             MEM32(0x3D9588) = kb * 1024u;
@@ -351,7 +404,6 @@ void d3d_visibility_hook(void)
  * late now and then, and the shadow came and went every second or so, in nearly every area. The GPU's
  * share is reported as nothing, unless Graphics > Lower Detail Under Load keeps the title's own measurement:
  * on a slower PC its easing off steadied the frame time (#114). NGB_GPU_LOAD=1 or 0 overrides the setting. */
-int ngb_pc_setting(int which);
 void ngb_gpu_frame_reached(void)
 {
     static int forced = -2;

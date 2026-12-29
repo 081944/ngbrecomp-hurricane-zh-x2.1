@@ -26,13 +26,41 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "xbox_memory_layout.h"
+#include "ingame_menu.h"
 
 /* A debugging option from the environment, read once (these are asked per sprite or per frame). */
 #define ENV_ONCE(name) (__extension__({ static const char *v_ = (const char *)1; \
     if (v_ == (const char *)1) v_ = getenv(name); v_; }))
 
+
+/* The in-game OPTIONS' "Text and Subtitles" (#318). The game takes its text language from the dashboard's at every
+ * boot (sub_001DA830: 0 Japanese, 1 English, into 0x00DB9890, which OPTIONS changes too), so a choice made there
+ * was English again at the next start. Here a change after the boot's own value is kept as settings.ini's
+ * text_language, which the next boot hands the game as the dashboard's (src/main.c). */
+static void __attribute__((unused)) text_language_tick(void)
+{
+    extern uint32_t xbox_XcLanguage;   /* (ULONG: 32 bits everywhere) */
+    static int armed, last;
+    uint32_t v = *(volatile uint32_t *)XBOX_PTR(0x00DB9890u);
+    int boot = xbox_XcLanguage == 2 ? 0 : 1;
+    if (v > 1)
+        return;
+    if (!armed) {   /* (0 before the boot sets it: only once it holds the boot's value) */
+        if ((int)v == boot) {
+            armed = 1;
+            last = boot;
+        }
+        return;
+    }
+    if ((int)v != last) {
+        last = (int)v;
+        fprintf(stderr, "[LANG] text language chosen: %s\n", v ? "English" : "Japanese");
+        ngb_text_language_chosen(v == 0);
+    }
+}
 
 static void memdump_tick(void)
 {
@@ -94,9 +122,10 @@ static void poke_tick(void)
     }
 }
 
-#define N_CHEATS 10
+#define N_CHEATS 12
 /* infinite health, infinite ninpo, infinite essence, golden scarabs, infinite items, infinite projectiles,
- * all weapons, all armlets, all technique scrolls, one hit kill */
+ * all weapons, all armlets, all technique scrolls, one hit kill, auto guard (src/auto_guard.c), instant charge
+ * (src/ut_charge.c) */
 static int s_cheat[N_CHEATS];
 
 int ngb_cheat(int which) { return which >= 0 && which < N_CHEATS ? s_cheat[which] : 0; }
@@ -104,11 +133,12 @@ void ngb_cheat_set(int which, int on)
 {
     static const char *const name[N_CHEATS] = { "infinite health", "infinite ninpo", "infinite essence", "golden scarabs",
                                                 "infinite items", "infinite projectiles", "all weapons",
-                                                "all armlets", "all technique scrolls", "one hit kill" };
+                                                "all armlets", "all technique scrolls", "one hit kill", "auto guard",
+                                                "instant charge" };
     if (which < 0 || which >= N_CHEATS)
         return;
-    s_cheat[which] = !!on;
-    fprintf(stderr, "[CHEAT] %s %s\n", name[which], on ? "on" : "off");
+    s_cheat[which] = which == 6 ? (on < 0 ? 0 : on > 2 ? 2 : on) : !!on;   /* All Weapons: 1 Level 1, 2 Max Level */
+    fprintf(stderr, "[CHEAT] %s %s\n", name[which], !s_cheat[which] ? "off" : which == 6 ? (s_cheat[6] == 1 ? "level 1" : "max level") : "on");
 }
 
 /* A cheat changed the game's state: its checksums taken anew, not compared (see above). */
@@ -155,12 +185,16 @@ static void item_count_change(void);
 
 static void weapons_seen(uint16_t item, int change);
 static void scroll_given(uint16_t item, int change);
+static uint16_t weapon_held_again(uint16_t item);
+static uint32_t inventory_slot(uint16_t item);
+static uint8_t s_mark;
+static int s_weapons_level;   /* the level the record's weapons were given at (weapons_tick) */
 
 void sub_00154300(void)
 {
     uint16_t item = (uint16_t)eax;
     if (ENV_ONCE("NGB_ITEM_LOG"))                     /* NGB_ITEM_LOG=1: every change of an item's count */
-        fprintf(stderr, "[ITEM] %03X %+d\n", (unsigned)item, (int)ebx);
+        fprintf(stderr, "[ITEM] %03X %+d (from %08X)\n", (unsigned)item, (int)ebx, (unsigned)MEM32(esp));
     if ((s_cheat[4] || s_cheat[5]) && (int32_t)ebx < 0 && item_kept(item)) {
         uint32_t keep = ebx;
         if (getenv("NGB_CHEAT_LOG"))
@@ -172,6 +206,25 @@ void sub_00154300(void)
         return;
     }
     int change = (int32_t)ebx;
+    uint16_t held = change > 0 ? weapon_held_again(item) : 0xFFFF;
+    if (held != 0xFFFF) {
+        if (getenv("NGB_CHEAT_LOG"))
+            fprintf(stderr, "[CHEAT] all weapons: %03X picked up, %03X held: kept as it is\n", (unsigned)item, held);
+        uint32_t keep = ebx;
+        eax = held;
+        ebx = 0;
+        item_count_change();
+        ebx = keep;
+        weapons_seen(item, change);
+        /* found now: the cheat's one is the player's (its mark off, so turning the cheat off leaves it and the levels
+         * Muramasa raised it to since, as scroll_given does for a scroll) */
+        uint32_t slot = inventory_slot(held);
+        if (slot && MEM8(slot + 3) == s_mark && s_weapons_level == 1) {   /* (not one Max Level gave, still to go back) */
+            MEM8(slot + 3) = 0;
+            cheat_wrote();
+        }
+        return;
+    }
     item_count_change();
     weapons_seen(item, change);
     scroll_given(item, change);
@@ -880,8 +933,10 @@ static void scarab_tick(void)
  * (as scarab_tick does) or raised to it, with a full stack of what it fires when none is held. A
  * weapon's count is its level (+0x1E of its descriptor added); Lunar and Kitetsu are one item a level
  * (0x12B, 0x133, 0x134 and 0x182, 0x0CC, 0x183), so a lower one held becomes the top one, and one picked
- * up as usual with the cheat on goes into it. The original's Bow (0x08D) and Plasma Saber (0x0CE) are
- * left out: Black has the Strongbow and the Mk.II. A stack (incendiary shuriken, smoke bombs, what the
+ * up as usual with the cheat on goes into it. The Plasma Saber (0x0CE), otherwise Ninja of the Future's alone, is
+ * given in any costume (#268). Level 1 gives the first of a line where Max Level gives its last: the Wooden Sword
+ * (0x0CB) for the Unlabored Flawlessness, the original's Bow (0x08D) for the Strongbow, neither when the player holds
+ * the later one (level: the one level an item is given at; over: that later one). A stack (incendiary shuriken, smoke bombs, what the
  * bows and the spear gun fire) is given once, not again when used up: Infinite Projectiles is the cheat
  * for that.
  *
@@ -900,13 +955,14 @@ static void scarab_tick(void)
  *
  * All Armlets and All Technique Scrolls are the same for the armlets and bands (class 4 in their records) and
  * the technique scrolls (category 11: the moves go by the scroll in the bag); each list goes by its own cheat
- * (group: 6 + it). A scroll the cheat holds would make the game refuse the story's own ("can only carry one",
- * #167): scrolls_carry lets two be carried meanwhile, and the story's goes in as the player's (scroll_given).
+ * (group: 6 + it). A scroll or armlet the cheat holds would make the game refuse the story's own ("can only
+ * carry one": the scroll from chapter 2's bridge boss, #167; the Armlet of Celerity in chapter 10, #212):
+ * scrolls_carry lets two be carried meanwhile, and the story's goes in as the player's (scroll_given).
  * The game gives them through sub_00154300 like any
  * pickup (its script's give, sub_002D4590, checks nothing held first), so one found with the cheat on is the
  * player's and stays. A worn armlet taken back is taken off too (+4 of the player's block, 0xFFFF none). The
  * Intercept scroll (0x13C) is left out: Black never gives it. */
-static const struct { uint16_t item; uint8_t count, stack; uint16_t also[2]; uint8_t group; } s_weapons[] = {
+static const struct { uint16_t item; uint8_t count, stack; uint16_t also[2]; uint8_t group, level; uint16_t over; } s_weapons[] = {
     { 0x001, 3 },                           /* Dragon Sword */
     { 0x0C9, 1 },                           /* True Dragon Sword */
     { 0x026, 1 },                           /* Nunchaku */
@@ -915,8 +971,10 @@ static const struct { uint16_t item; uint8_t count, stack; uint16_t also[2]; uin
     { 0x095, 3 },                           /* Dabilahro */
     { 0x0CA, 2 },                           /* Vigoorian Flail */
     { 0x183, 1, 0, { 0x182, 0x0CC } },      /* Kitetsu */
-    { 0x0E1, 1 },                           /* Unlabored Flawlessness */
+    { 0x0E1, 1, 0, { 0 }, 0, 2 },           /* Unlabored Flawlessness (Max Level) */
+    { 0x0CB, 1, 0, { 0 }, 0, 1, 0x0E1 },    /* Wooden Sword (Level 1) */
     { 0x0CD, 1 },                           /* Dark Dragon Blade */
+    { 0x0CE, 3 },                           /* Plasma Saber */
     { 0x0F7, 1 },                           /* Plasma Saber Mk.II */
     { 0x098, 1 },                           /* Spear Gun */
     { 0x099, 0, 1 },                        /* spears */
@@ -924,7 +982,8 @@ static const struct { uint16_t item; uint8_t count, stack; uint16_t also[2]; uin
     { 0x030, 1 },                           /* Windmill Shuriken */
     { 0x008, 0, 1 },                        /* Incendiary Shuriken */
     { 0x165, 0, 1 },                        /* Smoke Bomb */
-    { 0x0F8, 1 },                           /* Strongbow */
+    { 0x0F8, 1, 0, { 0 }, 0, 2 },           /* Strongbow (Max Level) */
+    { 0x08D, 1, 0, { 0 }, 0, 1, 0x0F8 },    /* Bow (Level 1) */
     { 0x08E, 0, 1 },                        /* arrows */
     { 0x0E2, 1 },                           /* the bow with explosive arrows */
     { 0x0E3, 0, 1 },                        /* explosive arrows */
@@ -1036,6 +1095,24 @@ static void weapons_seen(uint16_t item, int change)
     }
 }
 
+/* All Weapons Level 1 (#268): a weapon picked up, or given by the story or Muramasa's scarabs, while one of it is held
+ * already: the held one, else 0xFFFF. The game would add the new one to it -- a level more (the count is the level),
+ * a second Lunar that Muramasa's upgrade then leaves at level 1, a second Kitetsu -- where without the cheat the
+ * weapon is found before it is ever held. Muramasa's upgrades never come here (sub_00155810 raises the slot itself). */
+static uint16_t weapon_held_again(uint16_t item)
+{
+    if (s_cheat[6] != 1)
+        return 0xFFFF;
+    for (size_t i = 0; i < N_WEAPONS; i++) {
+        if (s_weapons[i].group || s_weapons[i].stack || !is_family(i, item))
+            continue;
+        uint32_t slot = family_slot(i);
+        if (slot && item_level(MEM16(slot)) >= item_level(item))
+            return MEM16(slot);                        /* (a higher one than held goes in as the game gives it) */
+    }
+    return 0xFFFF;
+}
+
 /* the cheat's items whose cheat is off, each back to what the player had (one in Ryu's hands left for later) */
 static void weapons_restore(void)
 {
@@ -1070,20 +1147,44 @@ static void weapons_restore(void)
     }
 }
 
-/* A technique scroll All Scrolls gave in an earlier session, kept by a save made while it was on: its slot still
- * carries that session's mark (any mark but this record's), and the player never had it otherwise -- before
- * scrolls_carry, the story's own was refused while it was held ("can only carry one", #167, the bridge boss of
- * chapter 2), and the game waits on that pickup. Taken back (the cheat, if on, gives its own again). Weapons and
- * armlets a save kept stay: nothing the story gives waits on them. */
+/* A technique scroll or armlet All Scrolls / All Armlets gave in an earlier session, kept by a save made while it
+ * was on: its slot still carries that session's mark (any mark but this record's). Only where the game waits on
+ * the story's own, which a held one made it refuse ("can only carry one"): every technique scroll (the bridge boss
+ * of chapter 2, #167) and the Armlet of Celerity, whose pedestal is the switch out of the wall-run room in chapter
+ * 10 (#212). With its cheat on it is this session's now (marked again, the player's own state "none", so turning
+ * the cheat off takes it; a worn one stays on); with the cheat off it is taken back, off Ryu's arm if he wears it.
+ * Other armlets and the weapons a save kept stay the player's, as the cheat says: nothing the story gives waits on
+ * them, and one the story gave under an older build with the cheat on would carry the mark too. A mark
+ * left in a slot the game emptied is cleared, so an item the game puts there later is not taken for the cheat's. */
 static void scrolls_left_over(void)
 {
+    for (uint32_t a = 0x5891D0; a < 0x5891D0 + 4 * 0x80; a += 4)
+        if ((!MEM8(a + 2) || MEM16(a) == 0xFFFF) && MEM8(a + 3)) {
+            MEM8(a + 3) = 0;
+            cheat_wrote();
+        }
     for (size_t i = 0; i < N_WEAPONS; i++) {
-        if (s_weapons[i].group != 2)
+        if (!s_weapons[i].group)
             continue;
         uint32_t slot = inventory_slot(s_weapons[i].item);
         uint8_t mark = slot ? MEM8(slot + 3) : 0;
         if (!slot || !(mark & 0x80) || (s_had[i].wrote && mark == s_mark))
             continue;
+        if (s_weapons[i].group == 1 && s_weapons[i].item != 0x166)
+            continue;                                  /* (left as it was: the player's, cheat on or off) */
+        if (s_cheat[6 + s_weapons[i].group]) {
+            if (!s_had[i].seen) {
+                s_had[i].seen = 1;
+                s_had[i].item = 0xFFFF;
+                s_had[i].count = 0;
+            }
+            weapons_mark(i, slot);
+            weapons_log("left over from an earlier session, this session's now", MEM16(slot), MEM8(slot + 2));
+            continue;
+        }
+        uint32_t worn = 0x58A570 + MEM8(0x4B7640) * 0x210u + 4;
+        if (s_weapons[i].group == 1 && MEM16(worn) == MEM16(slot))
+            MEM16(worn) = 0xFFFF;
         weapons_log("left over from an earlier session, taken back", MEM16(slot), MEM8(slot + 2));
         MEM8(slot + 2) = 0;
         MEM8(slot + 3) = 0;
@@ -1092,14 +1193,15 @@ static void scrolls_left_over(void)
     }
 }
 
-/* A technique scroll the game itself gives (a pickup, a chest, the story) into a slot the cheat had marked: the
- * player's now, one again, the mark gone -- so neither turning the cheat off nor scrolls_left_over takes it */
+/* A technique scroll or armlet the game itself gives (a pickup, a chest, the story) into a slot the cheat had
+ * marked: the player's now, one again, the mark gone -- so neither turning the cheat off nor scrolls_left_over
+ * takes it */
 static void scroll_given(uint16_t item, int change)
 {
     if (change <= 0)
         return;
     for (size_t i = 0; i < N_WEAPONS; i++)
-        if (s_weapons[i].group == 2 && s_weapons[i].item == item) {
+        if (s_weapons[i].group && s_weapons[i].item == item) {
             uint32_t slot = inventory_slot(item);
             if (slot && MEM8(slot + 3)) {
                 MEM8(slot + 3) = 0;
@@ -1110,13 +1212,13 @@ static void scroll_given(uint16_t item, int change)
         }
 }
 
-/* While All Scrolls' own copy of a scroll is in the bag, its record says two can be carried (+0x24), so the game
- * takes the story's scroll instead of refusing it; back to the game's own limit otherwise. */
+/* While All Scrolls' or All Armlets' own copy of a scroll or armlet is in the bag, its record says two can be
+ * carried (+0x24), so the game takes the story's instead of refusing it; back to the game's own limit otherwise. */
 static void scrolls_carry(void)
 {
     static uint8_t own[N_WEAPONS];   /* the game's limit, as first seen */
     for (size_t i = 0; i < N_WEAPONS; i++) {
-        if (s_weapons[i].group != 2)
+        if (!s_weapons[i].group)
             continue;
         uint32_t r = item_record(s_weapons[i].item), slot = inventory_slot(s_weapons[i].item);
         if (!r)
@@ -1129,10 +1231,89 @@ static void scrolls_carry(void)
     }
 }
 
+/* Not before the player starts playing (#268): the attract demo is play too, Ryu with health, and the cheat put
+ * everything in the demo's bag -- its record (and the ammunition, given once) went on into the New Game after it, which
+ * then had no incendiary shuriken nor smoke bombs and the arrows at 0. Idle from the start and whenever the main menu
+ * shows; a fresh record when New Game, Load Game or Missions is chosen (src/main_menu.c), from the first area start
+ * after it (sub_002EC9A0, src/costume_menu.c): a New Game makes its bag anew before that, and a record begun earlier
+ * (on a fast PC, 3 s after the menu, still in the bag the demo left) had its ammunition wiped with it, given once. */
+static int s_weapons_idle = 1, s_weapons_fresh, s_area_started;
+static uint64_t s_chosen_ms, s_menu_ms;
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+void ngb_cheats_menu_shown(void)
+{
+    s_menu_ms = mono_ms();
+    if (!s_chosen_ms || mono_ms() - s_chosen_ms > 10000)   /* (not the menu fading out after the choice) */
+        s_weapons_idle = 1;
+}
+void ngb_cheats_play_chosen(void)
+{
+    s_weapons_idle = 0;
+    s_weapons_fresh = 1;
+    s_area_started = 0;
+    s_chosen_ms = mono_ms();
+}
+
+/* Lunar and Kitetsu, one item a level, as All Weapons Level 1 left them before 0.9.82 (#268): a Lunar picked up beside
+ * the cheat's became two in its slot (its items allow 3), and Muramasa's upgrade (sub_00155810) only moves a slot
+ * holding one to the next level -- it took the money and left it; a Kitetsu picked up beside a higher one took a slot
+ * of its own. Mended at each area start, as the game alone never makes either: one of each, the highest level kept.
+ * A lower one in Ryu's hands waits for an area start where it is not. */
+static void lunar_kitetsu_mend(void)
+{
+    static const uint16_t line[2][3] = { { 0x12B, 0x133, 0x134 }, { 0x182, 0x0CC, 0x183 } };
+    for (int w = 0; w < 2; w++) {
+        uint32_t top = 0;
+        int top_k = -1;
+        for (int k = 2; k >= 0 && !top; k--)
+            if ((top = inventory_slot(line[w][k])))
+                top_k = k;
+        if (!top)
+            continue;
+        if (MEM8(top + 2) > 1) {
+            fprintf(stderr, "[CHEAT] %03X x%u in one slot: one\n", MEM16(top), MEM8(top + 2));
+            MEM8(top + 2) = 1;
+            cheat_wrote();                             /* (the bag's checksum taken anew) */
+        }
+        for (int k = 0; k < top_k; k++) {
+            uint32_t low = inventory_slot(line[w][k]);
+            /* in his hands: the saved game's copy as an area starts (0x5895BA, before Ryu is made), and Ryu's own when
+             * he is there already (as rename_item in src/costume_menu.c) */
+            if (!low || MEM16(0x5895BA) == line[w][k] ||
+                (MEM8(0x4B7640) < 0x20 && MEM16(0x58A570 + MEM8(0x4B7640) * 0x210u) == line[w][k]))
+                continue;
+            fprintf(stderr, "[CHEAT] %03X beside %03X: taken out\n", MEM16(low), MEM16(top));
+            MEM8(low + 2) = 0;
+            MEM8(low + 3) = 0;
+            MEM16(low) = 0xFFFF;
+            cheat_wrote();
+        }
+    }
+}
+
+void ngb_cheats_area_started(void)   /* src/costume_menu.c: each area start (sub_002EC9A0) */
+{
+    s_area_started = 1;
+    lunar_kitetsu_mend();
+}
+
 static void weapons_tick(void)
 {
-    if (!MEM16(0x58A564))
+    if (!MEM16(0x58A564) || s_weapons_idle)
         return;
+    /* (the record starts once the menu is gone -- its fade-out, and the bag of the game before still in memory -- a
+     * fresh one, after the choice) */
+    if (s_weapons_fresh) {
+        if (!s_area_started || mono_ms() - s_menu_ms < 3000)
+            return;
+        memset(s_had, 0, sizeof s_had);
+        s_weapons_fresh = 0;
+    }
     int wrote = 0, marked = 0, seen = 0;
     for (size_t i = 0; i < N_WEAPONS; i++)
         wrote |= s_had[i].wrote, seen |= s_had[i].seen;
@@ -1151,21 +1332,42 @@ static void weapons_tick(void)
     }
     if (MEM8(0xDB9AD5))                                /* under the pause menu: its lists stay true */
         return;
+    /* Level 1 and Max Level one for the other (or through Off, as the pause tab's cycle goes): what the level before gave
+     * back first -- a weapon in Ryu's hands when he holds another -- and nothing of the new level given meanwhile, so
+     * none is doubled. s_weapons_level: the level the record's weapons were given at. */
+    if (s_weapons_level && s_cheat[6] != s_weapons_level) {
+        int keep = s_cheat[6], left = 0;
+        s_cheat[6] = 0;
+        weapons_restore();
+        s_cheat[6] = keep;
+        for (size_t i = 0; i < N_WEAPONS; i++)
+            left |= s_weapons[i].group == 0 && s_had[i].seen;
+        if (left && keep)
+            return;                                    /* (the rest when he holds another) */
+        if (!left)
+            s_weapons_level = 0;                       /* (Off with one still in his hands: kept until it is back) */
+    }
+    if (s_cheat[6])
+        s_weapons_level = s_cheat[6];
+    if (!seen && (s_cheat[6] || s_cheat[7] || s_cheat[8])) {   /* a new record, a new mark (before
+                                                                  * scrolls_left_over adopts with it) */
+        static unsigned n;
+        s_mark = (uint8_t)(0x80 | ((unsigned)time(NULL) + 37u * ++n) % 0x7F);
+    }
     weapons_restore();
     scrolls_left_over();
     scrolls_carry();
     if (!s_cheat[6] && !s_cheat[7] && !s_cheat[8])
         return;
-    if (!seen) {                                       /* a new record, a new mark */
-        static unsigned n;
-        s_mark = (uint8_t)(0x80 | ((unsigned)time(NULL) + 37u * ++n) % 0x7F);
-    }
     for (size_t i = 0; i < N_WEAPONS; i++) {
         uint16_t item = s_weapons[i].item;
         uint32_t slot = family_slot(i);
         if (!s_cheat[6 + s_weapons[i].group])
             continue;
-        if (!s_had[i].seen) {
+        if (s_weapons[i].group == 0 && s_weapons[i].level && s_weapons[i].level != s_cheat[6])
+            continue;                                  /* (the other level's) */
+        int first = !s_had[i].seen;
+        if (first) {
             if (slot && equipped(MEM16(slot)) && MEM16(slot) != item)
                 continue;                              /* a lower one in his hands: when he holds another */
             s_had[i].seen = 1;
@@ -1176,12 +1378,42 @@ static void weapons_tick(void)
         } else if (s_weapons[i].stack) {
             continue;                                  /* given once */
         }
+        /* Level 1 (#268): a weapon not held at all, at its first level -- the lowest of Lunar's and Kitetsu's items, the
+         * others' count 1; one held stays as it is, a higher one too (the player's or found). Ammunition as at Max Level. */
+        if (s_weapons[i].group == 0 && s_cheat[6] == 1 && !s_weapons[i].stack) {
+            /* Given once, when the record first sees it: one the game takes away later stays gone -- the Bow while the
+             * Strongbow's pickup replaces it, which the cheat gave back in between (#268) */
+            if (!first || family_slot(i) || (s_weapons[i].over && inventory_slot(s_weapons[i].over)))
+                continue;
+            uint16_t give = item;
+            for (int k = 0; k < 2 && s_weapons[i].also[k]; k++)
+                if (item_record(s_weapons[i].also[k]) && item_level(s_weapons[i].also[k]) < item_level(give))
+                    give = s_weapons[i].also[k];
+            if (!item_record(give)) {
+                s_had[i].seen = 0;                     /* (tried again) */
+                continue;
+            }
+            uint32_t to = 0;
+            for (uint32_t a = 0x5891D0; !to && a < 0x5891D0 + 4 * 0x80; a += 4)
+                if (!MEM8(a + 2) || MEM16(a) == 0xFFFF)
+                    to = a;
+            if (!to) {
+                s_had[i].seen = 0;                     /* the bag is full: tried again */
+                continue;
+            }
+            MEM16(to) = give;
+            MEM8(to + 2) = 1;
+            weapons_mark(i, to);
+            weapons_log("given", give, 1);
+            continue;
+        }
         /* a lower one picked up beside the top one (weapons_seen has it as the player's): into it */
         for (int k = 0; k < 2 && s_weapons[i].also[k]; k++) {
             uint32_t lower = inventory_slot(s_weapons[i].also[k]);
             if (!lower || equipped(s_weapons[i].also[k]))
                 continue;
-            if (s_had[i].seen && (!s_had[i].count || item_level(MEM16(lower)) > item_level(s_had[i].item)))
+            if (s_had[i].seen && MEM8(lower + 3) != s_mark &&   /* (not one of the cheat's own) */
+                (!s_had[i].count || item_level(MEM16(lower)) > item_level(s_had[i].item)))
                 s_had[i].item = MEM16(lower), s_had[i].count = MEM8(lower + 2);
             uint32_t top = inventory_slot(item);
             if (top) {
@@ -1248,8 +1480,22 @@ static void cheat_tick(void)
     if (!env_read) {                                   /* NGB_CHEATS=111: debugging, on at start */
         const char *e = getenv("NGB_CHEATS");
         for (int i = 0; e && i < N_CHEATS && e[i]; i++)
-            s_cheat[i] = e[i] == '1';
+            s_cheat[i] = e[i] == '1' || (i == 6 && e[i] == '2') ? e[i] - '0' : 0;   /* (All Weapons: 2 Max Level) */
         env_read = 1;
+    }
+    {   /* NGB_TEST_DIE=<file>: debugging, Ryu's health to nothing once while the file exists (the file removed), the
+         * game's own check kept right -- a Game Over for tests */
+        static const char *die = (const char *)1;
+        if (die == (const char *)1)
+            die = getenv("NGB_TEST_DIE");
+        if (die && MEM16(0x58A564) && MEM16(0x58A564) < 0x8000 && access(die, F_OK) == 0) {
+            remove(die);
+            for (int i = 0; i < 8; i++)
+                if (MEM16(0x58A524 + 2 * i) != 0xFFFF)
+                    MEM16(0x58A534 + 2 * i) = 0;
+            MEM16(0x58A566) = 0;
+            cheat_wrote();
+        }
     }
     if (health_fill()) {                               /* Infinite Health */
         static int told;
@@ -1308,8 +1554,10 @@ static void pos_tick(void)
     int ok = fscanf(f, "%f %f %f", &x, &y, &z) == 3;
     fclose(f);
     remove(tp);
-    if (!ok)
+    if (!ok) {   /* anything else ("?"): only where he is */
+        fprintf(stderr, "[POS] at %.3f %.3f %.3f\n", MEMF(0x4B5710), MEMF(0x4B5714), MEMF(0x4B5718));
         return;
+    }
     float ox = MEMF(0x4B5710), oy = MEMF(0x4B5714), oz = MEMF(0x4B5718);
     int n = 0;
     for (uint32_t a = 0x4B5000; a < 0x4B8000; a += 16)
@@ -1328,19 +1576,26 @@ void ngb_frame_tick(void)
 {
     ngb_zh_font_tick();
     { extern void ngb_costume_frame_tick(void); ngb_costume_frame_tick(); }
+    { extern void ngb_menu_frame(void); ngb_menu_frame(); }   /* src/menu_mouse.c: the frames, for the controls */
+    ngb_tab_game_frame();   /* src/ingame_menu.c: the pause tab's page (#261) */
     { extern void ngb_camera_frame(void); ngb_camera_frame(); }   /* src/camera.c: which view the stick turns */
     { extern void ngb_quick_tick(void); ngb_quick_tick(); }
+    { extern void ngb_volume_tick(void); ngb_volume_tick(); }   /* src/pause_tab.c: a volume changed there, saved */
     { extern void ngb_render_list_frame(void); ngb_render_list_frame(); }   /* src/render_list.c: its nodes back */
     pos_tick();
-    { extern void ngb_ut_charge_frame(void); ngb_ut_charge_frame(); }   /* src/ut_charge.c: Essence-Only Charging */
+    { extern void ngb_ut_charge_frame(void); ngb_ut_charge_frame(); }   /* src/ut_charge.c: Essence-Only Charging, Instant Charge */
     { extern void ngb_responsive_frame(void); ngb_responsive_frame(); }   /* src/responsive.c: Responsive Menus */
+    { extern void ngb_death_frame(void); ngb_death_frame(); }   /* src/death_screen.c: Skip Death Screen, Auto Chapter Screen */
     { extern void ngb_fps_tick(void); ngb_fps_tick(); }   /* src/fps_text.c: the frame counter's lettering */
+    { extern void ngb_version_tick(void); ngb_version_tick(); }   /* src/fps_text.c: the version in the main menu */
 #ifdef __ANDROID__
     { extern void ngb_android_frame(void); ngb_android_frame(); }   /* src/android_main.c: the clocks' hint */
 #endif
     ngb_aspect_frame_end();
     ngb_aspect_tick();
     cheat_tick();
+    /* (Hurricane: no text_language_tick -- x2.1 starts in Chinese every time, localization docs/17; the OPTIONS' choice
+     * lasts till the program ends, as on the Xbox: user 2026-12-04) */
     memdump_tick();
     poke_tick();
 #ifndef _WIN32
@@ -1489,5 +1744,192 @@ void sub_001DB520(void)
         return;
     }
     game_flag();
+}
+
+/* (Upstream's Talisman of Rebirth, a hand-written sub_002FD3E0, is not taken: x2.1 patches that function's call
+ * at 0x2FD443 for its own talisman switch, so it is lifted from x2.1's XBE. User 2026-11-16.) */
+
+
+/* Muramasa's scarab rewards (#247): the next one due, or 0x18A for none. Each reward in the table (4 bytes: the
+ * item, the scarabs it needs, the chapter it waits for, 0 none) is given once that many have been brought and,
+ * for those with a chapter, from that chapter on (0xDB9AC6 counts the chapters); one held already is passed
+ * over. The lifted function, kept here (src/manual_functions.json): with Golden Scarabs on, the chapter is not
+ * waited for, as the cheat promises every reward at the next visit.
+ */
+/**
+ * sub_001868F0
+ * Original: 0x001868F0 - 0x001869D8 (232 bytes, 86 insns)
+ * CC: cdecl, 0 params, returns int_or_void
+ * Frame: fpo_leaf
+ */
+void sub_001868F0(void)
+{
+    RECOMP_ENTRY(0x001868F0u);
+    uint32_t ebp = 0;
+    ebp = g_ebp;  /* frameless: caller's frame */
+    int _flags = 0; /* fallback flag var */
+    uint32_t _fa = 0, _fb = 0;
+    int32_t _fas = 0, _fbs = 0;
+    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
+    ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
+
+loc_001868F0: ;
+    PUSH32(esp, ecx);
+    eax = MEM32(0xDB98C4);
+    edx = MEM32(eax + 0x34);
+    PUSH32(esp, ebx);
+    ebx = MEM32(edx + eax + 0x10);
+    edx = MEM32(edx + eax + 0xC);
+    PUSH32(esp, ebp);
+    PUSH32(esp, edi);
+    edi = MEM32(eax + edx);
+    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
+    ebx = ebx + eax;
+    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
+    ebp = 0; /* xor self */
+    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
+    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, 0 (32-bit) */
+    ecx = 0x18A;
+    MEM32(esp + 0xC) = ebx;
+    if (CMP_LE(_fas, _fbs)) goto loc_001869D0; /* jle: less or equal (signed <=) */
+
+loc_0018691C: ;
+    PUSH32(esp, esi);
+    esi = ebx + 3;
+
+loc_00186920: ;
+    SET_LO8(eax, MEM8(esi + -1));
+    _fa = (uint32_t)(MEM8(0xDA2B0E)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
+    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA2B0E), LO8(eax) (8-bit) */
+    if (CMP_B(_fa, _fb)) goto loc_00186930; /* jb: below (unsigned <) */
+
+loc_0018692B: ;
+    _fa = (uint32_t)(MEM8(esi)) & 0xFFu; _fb = (uint32_t)(0) & 0xFFu;
+    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi), 0 (8-bit) */
+    if (CMP_EQ(_fa, _fb)) goto loc_00186959; /* je: equal / zero */
+
+loc_00186930: ;
+    ecx = MEM32(0x589574);
+    eax = ZX8(LO8(eax));
+    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, eax (32-bit) */
+    if (CMP_B(_fa, _fb)) goto loc_00186959; /* jb: below (unsigned <) */
+
+loc_0018693D: ;
+    SET_LO8(eax, MEM8(esi));
+    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(0) & 0xFFu;
+    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 0 (8-bit) */
+    if (CMP_EQ(_fa, _fb)) goto loc_0018696C; /* je: equal / zero */
+
+loc_00186943: ;
+    _fa = (uint32_t)(MEM8(0xDB9AC6)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
+    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDB9AC6), LO8(eax) (8-bit) */
+    if (CMP_B(_fa, _fb) && !s_cheat[3]) goto loc_00186959;   /* jb; Golden Scarabs: whatever the chapter */
+
+loc_0018694B: ;
+    SET_LO16(edx, MEM16(esi + -3));
+    PUSH32(esp, 0x00186954u); RECOMP_ABI_CALL(0x00154290u, sub_00154290); /* call 0x00154290 */
+
+loc_00186954: ;
+    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0xFFFFFFFFu (32-bit) */
+    if (CMP_EQ(_fa, _fb)) goto loc_0018696C; /* je: equal / zero */
+
+loc_00186959: ;
+    ebp++;
+    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
+    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
+    esi = esi + 4;
+    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
+    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(ebp) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, ebp (32-bit) */
+    if (CMP_G(_fas, _fbs)) goto loc_00186920; /* jg: greater (signed >) */
+
+loc_00186961: ;
+    POP32(esp, esi);
+    POP32(esp, edi);
+    POP32(esp, ebp);
+    eax = 0x18A;
+    POP32(esp, ebx);
+    POP32(esp, ecx);
+    esp += 4; return; /* ret */
+
+loc_0018696C: ;
+    SET_LO16(edi, MEM16(ebx + ebp * 4));
+    esi = 0x165;
+    _fa = (uint32_t)(LO16(edi)) & 0xFFFFu; _fb = (uint32_t)(LO16(esi)) & 0xFFFFu;
+    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp LO16(edi), LO16(esi) (16-bit) */
+    SET_LO8(eax, 1);
+    if (CMP_NE(_fa, _fb)) goto loc_001869AB; /* jne: not equal / not zero */
+
+loc_0018697C: ;
+    _fa = (uint32_t)(MEM32(0xDB5E24)) & 0xFFFFFFFFu; _fb = (uint32_t)(esi) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDB5E24), esi (32-bit) */
+    if (CMP_LE(_fas, _fbs)) goto loc_00186997; /* jle: less or equal (signed <=) */
+
+loc_00186984: ;
+    eax = MEM32(0xDB98E4);
+    ecx = MEM32(eax + 0x594);
+    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
+    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0 (32-bit) */
+    if (CMP_EQ(_fa, _fb)) goto loc_00186997; /* je: equal / zero */
+
+loc_00186993: ;
+    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
+    eax = eax + ecx;
+    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
+    if ((_fa != 0)) goto loc_0018699B; /* jne: not equal / not zero */
+
+loc_00186997: ;
+    SET_LO8(ebx, 0); /* xor self */
+    _fa = (uint32_t)(LO8(ebx)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa); /* xor result */
+    goto loc_0018699E;
+
+loc_0018699B: ;
+    SET_LO8(ebx, MEM8(eax + 0x24));
+
+loc_0018699E: ;
+    PUSH32(esp, 0x001869A3u); RECOMP_ABI_CALL(0x001542C0u, sub_001542C0); /* call 0x001542C0 */
+
+loc_001869A3: ;
+    _fb = (uint32_t)(LO8(eax)) & 0xFFu; _fbs = (int32_t)(int8_t)(_fb); /* sub source, before the write */
+    SET_LO8(ebx, LO8(ebx) - LO8(eax));
+    _fa = (uint32_t)(LO8(ebx)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa); /* sub result */
+    SET_LO8(eax, LO8(ebx));
+    ebx = MEM32(esp + 0x10);
+
+loc_001869AB: ;
+    SET_LO16(ecx, ZX8(LO8(eax)));
+    eax = edi;
+    PUSH32(esp, 0x001869B6u); RECOMP_ABI_CALL(0x00185F10u, sub_00185F10); /* call 0x00185F10 */
+
+loc_001869B6: ;
+    SET_LO8(eax, MEM8(ebx + ebp * 4 + 2));
+    _fa = (uint32_t)(MEM8(0xDA2B0E)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
+    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA2B0E), LO8(eax) (8-bit) */
+    if (CMP_A(_fa, _fb)) goto loc_001869C7; /* ja: above (unsigned >) */
+
+loc_001869C2: ;
+    MEM8(0xDA2B0E) = LO8(eax);
+
+loc_001869C7: ;
+    POP32(esp, esi);
+    SET_LO16(eax, LO16(edi));
+    POP32(esp, edi);
+    POP32(esp, ebp);
+    POP32(esp, ebx);
+    POP32(esp, ecx);
+    esp += 4; return; /* ret */
+
+loc_001869D0: ;
+    POP32(esp, edi);
+    POP32(esp, ebp);
+    SET_LO16(eax, LO16(ecx));
+    POP32(esp, ebx);
+    POP32(esp, ecx);
+    esp += 4; return; /* ret */
+
 }
 

@@ -4,16 +4,16 @@ ctx	en	zh	use
 # src/main_menu.c: encoded with x2.1's charmap, every character must be in it), P = our own drawing only (embedded font).
 # Terms follow the x2.1 glossary (精魂, 忍法, 黄金圣甲虫, 服装, 风驱, 强攻击, 防御, 飞行道具, 业力, 开/关, 是/否).
 # --- main menu (src/main_menu.c)
-	RECOMP SETTINGS	PC版设置	E
-	EXIT TO DESKTOP	退出到桌面	E
+	RECOMP SETTINGS	重编设置	E
+	EXIT GAME	退出游戏	E
 # --- RECOMP SETTINGS and Screen Settings pages, the game's own menu (src/pc_menu.c)
-	PC Settings	PC版设置	E
+	PC Settings	重编设置	E
 	Render Resolution	渲染分辨率	E
 	Anisotropic Filtering	纹理过滤	E
 	Anti-Aliasing (MSAA)	抗锯齿	E
 	Smooths the edges of the 3D; 2x to 8x samples a pixel.	多重采样抗锯齿（MSAA），平滑3D画面边缘	E
 	Off	关	E
-	On	开	P
+	On	开	E
 	Shadow Resolution	阴影分辨率	E
 	Display	显示模式	E
 	V-Sync	垂直同步	E
@@ -29,7 +29,7 @@ ctx	en	zh	use
 	The shape of the picture and the window sizes offered.	画面比例，以及可选的窗口大小	E
 	Window Size	窗口大小	E
 	The size of the window when not full screen.	非全屏时的窗口大小	E
-	Graphics and display settings of the PC version.	PC版的图形与显示设置	E
+	Graphics and display settings of the PC version.	重编版的图形与显示设置	E
 	Sets the resolution the game is drawn at.	设置游戏画面的渲染分辨率	E
 	Keeps textures sharp at an angle; Off is the console's filtering.	各向异性过滤：远处与侧面的纹理更清晰，关为原版	E
 	Sets the resolution of the character shadows.	设置角色阴影的分辨率	E
@@ -57,7 +57,7 @@ ctx	en	zh	use
 	Toggle HUD	切换界面显示	P
 	Shows or hides the HUD (Display > HUD). Not bound unless chosen.	显示或隐藏界面（显示 → 界面显示）。默认不绑定	P
 	Positional audio and the speakers.	立体声定位与声道。	E
-	Returns to the Recomp Settings screen.	返回PC版设置画面	E
+	Returns to the Recomp Settings screen.	返回重编设置画面	E
 	Infinite Health	无限体力	E
 	Infinite Ninpo	无限忍法	E
 	Infinite Essence	无限精魂	E
@@ -107,6 +107,7 @@ ctx	en	zh	use
 	Infinite Projectiles	无限飞行道具	E
 	Healing items, the Talisman of Rebirth and the jewels (Demon Seal, Life of the Gods, Spirit of the Devils...)\nare not used up. For this session only.	恢复道具、还魂护符与各种珠（魄封珠、神命珠、鬼神珠等）不会消耗。\n仅本次有效	E
 	Healing items, the Talisman of Rebirth and the Jewel of the Demon Seal are not used up.	恢复道具、还魂护符与魄封珠不会消耗。	P
+	Healing items, the Talisman of Rebirth and the Jewel of the Demon Seal are not used up.\nFor this session only.	恢复道具、还魂护符与魄封珠不会消耗。\n仅本次有效	E
 	For this session only.	仅本次有效	P
 	Shuriken, smoke bombs, arrows and spears are not used up. For this session only.	手里剑、烟玉、箭与水中枪的鱼叉不会消耗。仅本次有效	E
 # --- the pause menu's Settings tab (src/pause_tab.c)
@@ -141,6 +142,8 @@ cat	Controls	按键	P
 	Press 1 or 2	请按 1 或 2 个键	P
 	Press a button, or two together for a pair (wait to cancel).	请按下一个按键，或同时按两个键设为组合（稍等即取消）	P
 	B: change   Y / Delete: clear   (play only; the menus keep theirs)	B：更改　Y / Delete：清除（仅限游戏操作，菜单按键不变）	P
+	Start+Back Reset	开始+返回 回标题	P
+	Holding Start and Back (Select) goes back to the title screen. Off: the game ignores it.	同时按住开始键与 Back（Select）键回到标题画面。关：游戏不理会这个组合	P
 	Press a key or mouse button (Esc cancels).	请按下键盘或鼠标按键（Esc 取消）	P
 	Every action as it was.	所有操作恢复为默认按键	P
 	A: change   X / Delete: clear   (play only; the menus keep theirs)	A：更改　X / Delete：清除（仅限游戏操作，菜单按键不变）	P
@@ -154,11 +157,11 @@ cat	Controls	按键	P
 	EXTRA 7	隐藏 7	P
 	EXTRA 8	隐藏 8	P
 	EXTRA 9	隐藏 9	P
-	Exit to Desktop?	要退出到桌面吗？	P
+	Exit Game?	要退出游戏吗？	P
 	Return to the Main Menu?	要返回主菜单吗？	P
 	Return to Game	返回游戏	P
 	Return to Main Menu	返回主菜单	P
-	Exit to Desktop	退出到桌面	P
+	Exit Game	退出游戏	P
 	Closes this menu.	关闭此菜单	P
 	Back to the main menu. Unsaved progress is lost.	返回主菜单。未保存的进度将会丢失	P
 	Closes the game. Unsaved progress is lost.	关闭游戏。未保存的进度将会丢失	P
@@ -175,8 +178,8 @@ cat	Controls	按键	P
 	Karma Window On/Off	业力显示	P
 	Pause	暂停	P
 	Back	BACK键	P
-	First-Person View	第一人称视角	P
-	Right Stick Button	按下右摇杆	P
+	Left Stick Button	左摇杆按键	P
+	Toggle Camera Mode	切换镜头模式	P
 	Move Forward	向前移动	P
 	Move Back	向后移动	P
 	Move Left	向左移动	P
@@ -201,8 +204,8 @@ cat	Controls	按键	P
 	Shows or hides the karma window.	显示或隐藏业力窗口	P
 	The pause menu.	打开暂停菜单	P
 	The controller's Back button.	控制器的BACK键	P
-	Looks through Ryu's eyes (the left stick's button).	以龙的视角观看（按下左摇杆）	P
-	The right stick's button.	按下右摇杆	P
+	The controller's left stick button.	手柄的左摇杆按键	P
+	Switches the right stick between turning the camera and looking in first person (the right stick's button).	右摇杆在转动镜头与第一人称观看之间切换（右摇杆按键）	P
 	Moves Ryu (the left stick).	移动龙（左摇杆）	P
 	Turns the camera (the right stick; the mouse too).	转动镜头（右摇杆，鼠标亦可）	P
 	The controller's directional pad.	控制器的十字键	P
@@ -245,7 +248,7 @@ cat	Controls	按键	P
 # --- 0.9.40-0.9.44 (Multithreaded Renderer, Clear, All Weapons, Essence-Only Charging, Skip Any Cutscene)
 	The buttons the prompts show. Auto: whichever controller or keyboard is in use.	提示显示的按键。自动：跟随正在使用的手柄或键盘	P
 	Multithreaded Renderer	多线程渲染	E
-	Drawing on a thread of its own, for slower CPUs. May have bugs. Needs restart.	在独立线程中绘制画面，适合性能低的CPU。可能有问题，重启游戏后生效	E
+	Drawing on a thread of its own, for slower CPUs. Needs restart.	在独立线程中绘制画面，适合性能低的CPU。重启游戏后生效	E
 	Clear	清晰	E
 	Sounds placed left and right. Clear: by level only. Console: as the Xbox, duller. Mixed: between the two.	把声音分到左右。清晰：只按音量定位。主机原版：与Xbox相同，声音不够清晰。混合：在两者之间	E
 	Mixed	混合	E
@@ -256,3 +259,100 @@ cat	Controls	按键	P
 	Skip Any Cutscene	跳过任何过场	E
 	Start skips any movie or in-game cutscene, watched before or not. Off: as on the Xbox.	按开始键可跳过任何影片与过场，不论是否看过。关：与Xbox相同	E
 	Cross: change   Square / Delete: clear   (play only; the menus keep theirs)	×：更改　□ / Delete：清除（仅限游戏操作，菜单按键不变）	P
+# --- 0.9.59-0.9.70 (HUD Style, HUD Aspect, Frame Interpolation)
+	HUD Style	HUD样式	E
+	HUD Aspect	HUD比例	E
+	Frame Interpolation	插帧	E
+	Compact	精简	E
+	Stretched	拉长	E
+	Corrected	修正	E
+	Full Rate	全速	E
+	Half Rate	半速	E
+	Healing items, talismans and jewels are not used up. For this session only.	恢复道具、还魂护符与各种珠不会消耗。仅本次有效	E
+	Compact: the health bar, weapon and karma window smaller and nearer the screen's corners.	精简：体力条、武器与业力窗口缩小，并靠近画面四角	E
+	Corrected: the HUD in its own shape on a wide screen, not stretched across it.	修正：HUD 保持原本比例，不随画面横向拉长	E
+	Experimental. Pictures between the game's frames, on a 120 Hz or faster display.	实验性功能。在游戏的帧之间插入画面，需要 120 Hz 以上的显示器	E
+# --- 0.9.71-0.9.74 (Bloom)
+	Bloom	泛光	E
+	Reduced	减弱	E
+	Original: the console's. Corrected: the same bloom, steady and even at any resolution. Off: none.	原版：与主机相同。修正：同样的泛光，在任何分辨率下都稳定一致。关：不显示	E
+# --- 0.9.75-0.9.82 (cheats question, All Weapons levels, Bloom, Positional Audio)
+	Do you want to use cheats?	要使用作弊吗？	P
+	Level 1	1级	E
+	Max Level	最高等级	E
+	Every weapon, at Level 1 or at its highest level, with its ammunition. Turned off, they are taken back.	全部武器，1级或最高等级，附带弹药。关闭后收回	E
+	The game's glow around bright things, steady and even at any resolution.	游戏中亮处周围的泛光，在任何分辨率下都稳定一致	E
+	Sounds placed around you. Console: as on the Xbox. Mixed: brighter, easier to place. Clear: by level only.	把声音分到四周。主机原版：与Xbox相同。混合：更明亮，更容易分辨方位。清晰：只按音量	E
+# --- 0.9.83-0.9.84 (Shuriken Icon)
+	Shuriken Icon	手里剑图标	E
+	On: the HUD shows the Shuriken or Windmill Shuriken when one is equipped.	开：装备手里剑或风车手里剑时，HUD 显示其图标	E
+# --- 1.0.0-1.0.6 (Controls: D-Pad Camera While Charging, Button Resolution)
+	D-Pad Camera While Charging	蓄力时十字键转镜头	E
+	While charging an Ultimate Technique the d-pad turns the camera; the left stick still aims the release.	蓄力绝技时用十字键转动镜头，左摇杆仍控制释放方向	E
+	Button Resolution	按键图标清晰度	E
+	Original: as sharp as the game's own buttons. High: drawn sharper, the Xbox buttons too.	原版：与游戏自己的按键图一样清晰。高：画得更清晰，Xbox 按键也是	E
+	High	高	E
+# --- 1.0.8-1.1.0 (volumes, Default Settings, Lock Cheats, Field of View, Menus and Screens)
+	Music Volume	音乐音量	E
+	Sound Effects Volume	音效音量	E
+	Voice Volume	语音音量	E
+	Sets the music volume.	设置音乐的音量	E
+	Sets the sound effects volume.	设置音效的音量	E
+	Sets the voice volume.	设置角色语音的音量	E
+	Default Settings	恢复默认设置	P
+	Every setting on this page as it was at the first start.	本页的设置全部恢复为第一次启动时的状态	E
+	Lock Cheats	锁定作弊	E
+	Every cheat and unlock off, and Cheats asks "Do you want to use cheats?" again.	关闭全部作弊与解锁，下次进入作弊页时再次确认是否使用	E
+	Turns every cheat and unlock off, and hides Cheats until "Do you want to use cheats?" in RECOMP SETTINGS is answered Yes again.	关闭全部作弊与解锁，并隐藏作弊页，直到在重编设置中再次选择使用作弊	P
+	Field of View	视野	E
+	How much the camera shows in play, from top to bottom. 50 is the game's own; the cutscenes keep it.	游戏中镜头从上到下能看到多少。50为原版，过场动画保持原版	E
+	How much the camera shows in play, from top to bottom. 50 is the game's own (Original); the cutscenes keep it.	游戏中镜头从上到下能看到多少。50为原版，过场动画保持原版	P
+	50 (Original)	50（原版）	E
+	Menus and Screens	菜单与画面	E
+	Corrected: the menus, chapter cards and other full screens at 4:3 on a wide screen, the sides filled.	修正：菜单、章节标题等整个画面以4:3显示，两侧自动填满	E
+# --- 1.1.1-1.1.4 (Skip Death Screen, Auto Chapter Screen, Keep 60 FPS, Auto Guard, GPU Driver, the bow's aim)
+	Skip Death Screen	跳过死亡画面	E
+	After dying, Continue is chosen at once and the stage starts again, as NG2's option.	死后立即选择继续，从本关重新开始，与二代的选项相同	E
+	Auto Chapter Screen	自动跳过章节画面	E
+	The chapter card and the text after loading go on by themselves, without a button.	读档后的章节标题与说明文字自动继续，不必按键	E
+	Corrected: the menus, chapter cards and other full screens in their own 3:2 shape on a wide screen, the sides filled.	修正：菜单、章节标题等整个画面以原本的3:2比例显示，两侧自动填满	E
+	Keep 60 FPS	保持60帧	E
+	On: the scenes the game shows at 30 FPS, such as the airship engines' sparks, shown at 60. The game's speed is the same.	开：游戏中以30帧显示的场景（如飞行船里的火花）以60帧显示，游戏速度不变	E
+	GPU Driver	显卡驱动	E
+	Phone: the phone's own Vulkan driver. Turnip: Mesa's, built into the app. Needs a restart of the game.	手机：使用手机自带的Vulkan驱动。Turnip：使用程序内置的Mesa驱动。需要重新启动游戏	E
+	Phone	手机	E
+	Auto Guard	自动防御	E
+	Ryu blocks every hit he could block, as if Block were pressed. For this session only.	龙能挡下的攻击全部自动防御，如同按下防御键。仅本次有效	E
+	Mouse Aims the Bow	鼠标瞄准弓箭	P
+	Right Stick Aims the Bow	右摇杆瞄准弓箭	P
+	Aiming a bow in first person, the mouse turns the aim directly, at Camera Sensitivity. Off: only the keys aim.	架弓瞄准时用鼠标直接瞄准，速度按镜头灵敏度。关：只用按键	P
+	Aiming a bow in first person, the right stick aims too. Off: only the left stick aims.	架弓瞄准时右摇杆也能瞄准。关：只用左摇杆	P
+# --- 1.1.5-1.1.7 (Instant Charge, Texture Packs)
+	Instant Charge	瞬间蓄力	E
+	Ultimate Techniques charge at once, to the strongest the weapon has. For this session only.	绝技立即蓄满，达到武器的最高等级。仅本次有效	E
+	Texture Packs	材质包	E
+	Uses custom textures from the textures folder. Off: the game's original textures.	使用textures文件夹里的自制材质。关：使用游戏原本的材质	E
+# --- 1.1.8-1.2.3 (Frame Rate, VFR FPS Limit, Monitor, Saves; Skip Death Screen help reworded)
+	Frame Rate	帧率	E
+	Experimental. Above the game's 60. 120 FPS: on 120 Hz and up. Variable: the display's rate, from 70 Hz.	实验性功能。高于游戏原本的60帧。120 FPS：用于120Hz及以上的显示器。可变：跟随显示器的刷新率，70Hz起	E
+	Variable	可变	E
+	Match Refresh	跟随刷新率	E
+	VFR FPS Limit	可变帧率上限	E
+	The most pictures a second with Frame Rate on Variable.	帧率设为可变时的帧率上限	E
+	Monitor	显示器	E
+	The display the game goes to. Auto: the desktop chooses. On Wayland, Fullscreen and Borderless only.	游戏显示在哪个显示器上。自动：由系统决定。Wayland下只适用于全屏与无边框	E
+	Saves	存档	E
+	Import or export your game saves.	导入或导出游戏存档	E
+	Import	导入	E
+	Import saves from a .zip archive or folder (restarts the game).	从.zip压缩包或文件夹导入存档（会重新启动游戏）	E
+	Export	导出	E
+	Export your saves to a .zip archive.	把存档导出为.zip压缩包	E
+	After dying, Continue is chosen at once and the stage starts again.	死后立即选择继续，从本关重新开始	E
+	%d (unplugged)	%d（未连接）	P
+	Variable (VFR)	可变（VFR）	P
+	120 FPS (Fixed)	120 FPS（固定）	P
+	(unplugged)	（未连接）	E
+# --- 1.2.4-1.2.5 (Menu Resolution; Button Resolution on the Graphics page)
+	Menu Resolution	菜单清晰度	E
+	The plates and bars of the pause menu's Settings and Exit pages. High: sharper, or your texture pack's.	暂停菜单设置页与退出页的底板和横条。高：更清晰，或使用材质包里的	E
+	Original: the button prompts as sharp as the game's own. High: drawn sharper, the Xbox buttons too.	原版：按键图标与游戏自己的一样清晰。高：画得更清晰，Xbox 按键也是	E

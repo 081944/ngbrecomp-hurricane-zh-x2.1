@@ -17,6 +17,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QFileIconProvider>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -27,8 +28,11 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStorageInfo>
+#include <QUrl>
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -212,19 +216,63 @@ private:
         install(src);
     }
 
+    /* Icons and types from the name only. Qt's own ones ask the MIME database,
+     * which opens and reads every file in the folder on the GUI thread: on a
+     * network share full of games the dialog froze while its memory climbed (#273). */
+    class NameOnlyIcons : public QFileIconProvider
+    {
+    public:
+        using QFileIconProvider::icon;
+        QIcon icon(const QFileInfo &fi) const override
+        {
+            return QFileIconProvider::icon(fi.isRoot() ? Drive : fi.isDir() ? Folder : File);
+        }
+        QString type(const QFileInfo &fi) const override
+        {
+            if (fi.isDir())
+                return "Folder";
+            const QString s = fi.suffix();
+            return s.isEmpty() ? QString("File") : s.toUpper() + " File";
+        }
+    };
+
     /* A file dialog no bigger than the screen (Qt's own one, when the desktop
      * offers none, opens at a size that overflows a Steam Deck's). */
     QString ask(QFileDialog::FileMode mode, const QString &title, const QString &filter)
     {
+        NameOnlyIcons icons;   /* (outlives the dialog, which uses it) */
         QFileDialog dlg(this, title, startDir(), filter);
         dlg.setFileMode(mode);
+        dlg.setIconProvider(&icons);
         if (mode == QFileDialog::Directory)
             dlg.setOption(QFileDialog::ShowDirsOnly);
+        dlg.setSidebarUrls(places());
         const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
         dlg.resize(qMin(900, avail.width() - 32), qMin(600, avail.height() - 48));
+        if (auto *split = dlg.findChild<QSplitter *>())   /* (its side panel showed "stor..." for a drive's name) */
+            split->setSizes({ 190, dlg.width() - 190 });
         if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty())
             return QString();
         return dlg.selectedFiles().first();
+    }
+
+    /* Qt's own dialog's side panel: home, Downloads, and the drives mounted under /run/media, /media and /mnt
+     * (a Steam Deck's SD card is at /run/media/deck/<its name>; the panel had only home on it, #194) */
+    static QList<QUrl> places()
+    {
+        QList<QUrl> urls;
+        urls << QUrl::fromLocalFile(QDir::homePath());
+        const QString dl = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (QDir(dl).exists())
+            urls << QUrl::fromLocalFile(dl);
+        for (const QStorageInfo &v : QStorageInfo::mountedVolumes()) {
+            const QString r = v.rootPath();
+            if (v.isValid() && v.isReady() &&
+                (r.startsWith("/run/media/") || r.startsWith("/media/") || r.startsWith("/mnt/")))
+                urls << QUrl::fromLocalFile(r);
+        }
+        urls << QUrl::fromLocalFile("/");
+        return urls;
     }
 
     static QString shortPath(const QString &p)
@@ -320,7 +368,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName("Ninja Gaiden Black");
-    QApplication::setDesktopFileName("ninja-gaiden-black");
+    QApplication::setDesktopFileName("ngb-hurricane-zh-x2.1");   // Hurricane: our AppImage's entry (NGB_EXE_NAME)
 
     QString installTo;
     const QStringList args = app.arguments();

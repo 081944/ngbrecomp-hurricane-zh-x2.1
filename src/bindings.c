@@ -20,10 +20,14 @@
 #include "bindings.h"
 #include "port.h"
 #include "input/xinput_xbox.h"
+#include "usb/usb_gamepad.h"
 
 int ngb_quick_controls_active(void);
 int ngb_quick_frozen(void);
+int ngb_quick_mutes_pad(void);
 int ngb_menu_up(void);   /* src/menu_mouse.c */
+int ngb_menu_up_controls(void);
+int ngb_ut_charging(void);       /* src/ut_charge.c: Ryu's charging action now */
 
 /* What an action presses on the game's pad. */
 enum { T_BTN, T_AN, T_AN2, T_AXIS, T_HOST };
@@ -56,10 +60,12 @@ static const Action s_act[A_COUNT] = {
       XBOX_GAMEPAD_START, 0 },
     { "Back", "back", "The controller's Back button.", SDL_SCANCODE_BACKSPACE, 0, P(P_BACK), T_BTN,
       XBOX_GAMEPAD_BACK, 0 },
-    { "First-Person View", "first_person", "Looks through Ryu's eyes (the left stick's button).", SDL_SCANCODE_Z,
+    /* (the setting names stay first_person and right_stick for existing profiles; the game gives the left stick's
+     * button nothing in play, and the right stick's switches the camera mode, 0xDB9ACC in src/camera.c: #274) */
+    { "Left Stick Button", "first_person", "The controller's left stick button.", SDL_SCANCODE_Z,
       0, P(P_LS), T_BTN, XBOX_GAMEPAD_LEFT_THUMB, 0 },
-    { "Right Stick Button", "right_stick", "The right stick's button.", SDL_SCANCODE_V, 0, P(P_RS), T_BTN,
-      XBOX_GAMEPAD_RIGHT_THUMB, 0 },
+    { "Toggle Camera Mode", "right_stick", "Switches the right stick between turning the camera and looking in first "
+      "person (the right stick's button).", SDL_SCANCODE_V, 0, P(P_RS), T_BTN, XBOX_GAMEPAD_RIGHT_THUMB, 0 },
     { "Move Forward", "move_forward", "Moves Ryu (the left stick).", SDL_SCANCODE_W, 0, 0, T_AXIS, 1, 0 },
     { "Move Back", "move_back", "Moves Ryu (the left stick).", SDL_SCANCODE_S, 0, 0, T_AXIS, 1, 1 },
     { "Move Left", "move_left", "Moves Ryu (the left stick).", SDL_SCANCODE_A, 0, 0, T_AXIS, 0, 1 },
@@ -171,6 +177,18 @@ static int game_slot(const Action *t, const unsigned char tab[10])
     return -1;
 }
 
+/* The controller button (0-7: A, B, X, Y, Black, White, LT, RT) the game's Button Settings give an action, -1
+ * none (or only a pair) */
+int ngb_game_button_for(int action)
+{
+    unsigned char b[10];
+    game_buttons(b);
+    for (int i = 0; i < 8; i++)
+        if (b[i] == action)
+            return i;
+    return -1;
+}
+
 static int game_buttons_default(void)
 {
     unsigned char tab[10];
@@ -207,11 +225,24 @@ int ngb_bind_pad_combo_slot(int a)
 }
 unsigned ngb_bind_generation(void) { return s_gen; }
 
+/* A pair bound to a two-button action that is its own two buttons, in either order (Ninpo on B + Y, a hand-made
+ * "default" -- pairs are kept in the buttons' order, B before Y): with every other binding as it is by default, the
+ * controller as it is (identity_check). Taken for a rebinding it made every Y wait a moment for a B to join it, and
+ * fast Y after X was lost (#263). The binding itself is kept: with Special Attack moved, B + Y is still Ninpo's. */
+static int own_pair(int a, int in)
+{
+    static const unsigned char ai[8] = { P_A, P_B, P_X, P_Y, P_BLACK, P_WHITE, P_LT, P_RT };
+    if (s_act[a].kind != T_AN2 || !(in & BIND_PAD) || s_act[a].a >= 8 || s_act[a].b >= 8)
+        return 0;
+    int f = in & 0xFF, b = BIND_PAD_SECOND(in), p1 = ai[s_act[a].a], p2 = ai[s_act[a].b];
+    return b >= 0 && ((f == p1 && b == p2) || (f == p2 && b == p1));
+}
+
 static void identity_check(void)
 {
     s_pad_identity = 1;
     for (int a = 0; a < A_COUNT; a++)
-        if (s_bind[a][2] != s_act[a].pad)
+        if (s_bind[a][2] != s_act[a].pad && !own_pair(a, s_bind[a][2]))
             s_pad_identity = 0;
 }
 
@@ -220,19 +251,26 @@ static void identity_check(void)
  * (controls.ini; #33 #63 #23) */
 static int s_invert[2][2];
 static int s_third_start;
+static int s_soft_reset = 1;   /* Start+Back Reset: the game's own reset to the title (#195) */
+static int s_dpad_camera;      /* D-Pad Camera While Charging (#150) */
 static int s_mouse_pct = 100;   /* Camera Sensitivity, percent: the right stick, mouse and keys (#67) */
 static int s_prompts;           /* Button Prompts: 0 Auto (the device in use), 1 Xbox, 2 PlayStation, 3 Nintendo, 4 PC */
 #define PROMPTS_N 5
 static const char *const s_prompts_ini[PROMPTS_N] = { "auto", "xbox", "playstation", "nintendo", "pc" };
-static int s_swap[4];           /* the pad's buttons exchanged: 0 LB<->LT, 1 RB<->RT, 2 A<->B, 3 X<->Y */
+static int s_prompt_high;       /* Button Resolution: 0 Original (the game's), 1 High (src/game_prompts.c) */
+
+static void soft_reset_apply(void);
 
 void ngb_bind_defaults(void)
 {
     memset(s_invert, 0, sizeof s_invert);
     s_third_start = 1;   /* (on from 0.9.45) */
+    s_soft_reset = 1;
+    soft_reset_apply();
+    s_dpad_camera = 0;
     s_mouse_pct = 100;
     s_prompts = 0;
-    memset(s_swap, 0, sizeof s_swap);
+    s_prompt_high = 0;
     for (int a = 0; a < A_COUNT; a++) {
         s_bind[a][0] = s_act[a].key0;
         s_bind[a][1] = s_act[a].key1;
@@ -267,66 +305,24 @@ void ngb_bind_step_prompts(int dir)
 
 const char *ngb_bind_prompts_name(int v)
 {
-    static const char *const name[PROMPTS_N] = { "Auto", "Xbox", "PlayStation", "Nintendo", "PC" };
+    static const char *const name[PROMPTS_N] = { "Auto", "Xbox", "Playstation", "Nintendo", "PC" };
     return v >= 0 && v < PROMPTS_N ? name[v] : "";
 }
 
-/* Shoulder / trigger swap (the Controls page): the pad's LB and LT, RB and RT
- * exchanged as the buttons are read (xboxrecomp's input, before the bindings
- * and the keyboard's merge) -- for pads whose bumpers suit the game's
- * triggers better. The keyboard, the mouse and the touch controls are not
- * touched (they press actions, not the pad's buttons). */
-int ngb_bind_swap_get(int which)
+/* Button Resolution (the Controls page): Original, the prompts as sharp as the game's own (its 21 x 23 buttons,
+ * enlarged), or High, drawn at four times that, the Xbox's too (src/game_prompts.c, src/pause_tab.c) */
+int ngb_bind_prompt_high(void)
 {
     ensure();
-    return which >= 0 && which < 4 ? s_swap[which] : 0;
+    return s_prompt_high;
 }
 
-void ngb_bind_swap_set(int which, int on)
+void ngb_bind_step_prompt_high(void)
 {
     ensure();
-    if (which < 0 || which > 3)
-        return;
-    on = !!on;
-    if (s_swap[which] == on)
-        return;
-    s_swap[which] = on;
-    s_gen++;
+    s_prompt_high = !s_prompt_high;
+    s_gen++;                    /* (the prompts' textures made again) */
     save();
-}
-
-void ngb_bind_swap_step(int which, int dir)
-{
-    (void)dir;                                        /* two states: either way toggles */
-    ngb_bind_swap_set(which, !ngb_bind_swap_get(which));
-}
-
-/* xboxrecomp's input, each read of a controller (weak there), before the
- * buttons are bound to actions: the physical buttons exchanged. */
-void ngb_pad_button_swap(XBOX_INPUT_STATE *st)
-{
-    ensure();
-    BYTE *an = st->Gamepad.bAnalogButtons;
-    if (s_swap[0]) {
-        BYTE t = an[XBOX_BUTTON_BLACK];
-        an[XBOX_BUTTON_BLACK] = an[XBOX_BUTTON_LTRIGGER];
-        an[XBOX_BUTTON_LTRIGGER] = t;
-    }
-    if (s_swap[1]) {
-        BYTE t = an[XBOX_BUTTON_WHITE];
-        an[XBOX_BUTTON_WHITE] = an[XBOX_BUTTON_RTRIGGER];
-        an[XBOX_BUTTON_RTRIGGER] = t;
-    }
-    if (s_swap[2]) {
-        BYTE t = an[XBOX_BUTTON_A];
-        an[XBOX_BUTTON_A] = an[XBOX_BUTTON_B];
-        an[XBOX_BUTTON_B] = t;
-    }
-    if (s_swap[3]) {
-        BYTE t = an[XBOX_BUTTON_X];
-        an[XBOX_BUTTON_X] = an[XBOX_BUTTON_Y];
-        an[XBOX_BUTTON_Y] = t;
-    }
 }
 
 static int prompts_forced(void)   /* NGB_PAD_PROMPTS: 2 PlayStation, 3 Nintendo, 1 Xbox, 0 not set */
@@ -378,22 +374,25 @@ int ngb_bind_nintendo_position(void)
 #endif
 }
 
-/* The picture (assets/prompts) of the game's button b -- XBOX_BUTTON_A..RTRIGGER, Black for the left bumper,
- * White for the right -- on the pad the prompts show: set 1 PlayStation, 2 Nintendo (with its layout); NULL for
- * the Xbox's own (the game's). */
+/* The prompt picture's name (src/game_prompts.c makes it) for the game's button b -- XBOX_BUTTON_A..RTRIGGER, Black for the left bumper,
+ * White for the right -- on the pad the prompts show: set 1 PlayStation, 2 Nintendo (with its layout), 3 the Xbox's
+ * as Button Resolution High draws them; NULL for any other (the game's own). */
 const char *ngb_pad_picture(int set, int b)
 {
     static const char *const ps[8] = { "PS3_Cross", "PS3_Circle", "PS3_Square", "PS3_Triangle",
                                        "PS3_L1", "PS3_R1", "PS3_L2", "PS3_R2" };
     static const char *const ns[8] = { "Switch_A", "Switch_B", "Switch_X", "Switch_Y",
                                        "Switch_LB", "Switch_RB", "Switch_LT", "Switch_RT" };
+    static const char *const xs[8] = { "360_A", "360_B", "360_X", "360_Y", "360_LB", "360_RB", "360_LT", "360_RT" };
     int i = b == XBOX_BUTTON_A ? 0 : b == XBOX_BUTTON_B ? 1 : b == XBOX_BUTTON_X ? 2 : b == XBOX_BUTTON_Y ? 3
           : b == XBOX_BUTTON_BLACK ? 4 : b == XBOX_BUTTON_WHITE ? 5 : b == XBOX_BUTTON_LTRIGGER ? 6
           : b == XBOX_BUTTON_RTRIGGER ? 7 : -1;
-    if (i < 0 || set < 1 || set > 2)
+    if (i < 0 || set < 1 || set > 3)
         return NULL;
     if (set == 1)
         return ps[i];
+    if (set == 3)
+        return xs[i];
     if (ngb_bind_nintendo_position() && i < 4)
         i ^= 1;                                    /* the face buttons by place: A <-> B, X <-> Y */
     return ns[i];
@@ -576,16 +575,25 @@ static void save(void)
     fprintf(f, "invert_camera_x = %d\ninvert_camera_y = %d\n", s_invert[0][0], s_invert[0][1]);
     fprintf(f, "invert_first_person_x = %d\n", s_invert[1][0]);
     fprintf(f, "third_person_on_load = %d\n", s_third_start);
+    fprintf(f, "start_back_reset = %d\n", s_soft_reset);
+    fprintf(f, "dpad_camera_charging = %d\n", s_dpad_camera);
     fprintf(f, "mouse_sensitivity = %d\n", s_mouse_pct);
     fprintf(f, "button_prompts = %s\n", s_prompts_ini[s_prompts]);
-    fprintf(f, "swap_lb_lt = %d\nswap_rb_rt = %d\nswap_a_b = %d\nswap_x_y = %d\n",
-            s_swap[0], s_swap[1], s_swap[2], s_swap[3]);
+    fprintf(f, "button_resolution = %s\n", s_prompt_high ? "high" : "original");
     fclose(f);
+}
+
+/* Start+Back Reset off: while Back is held the game gets no Start, so the two are never held together (another
+ * program on the same combo reset the game, #195). NGB_F1_MENU takes Start under Back too (src/ingame_menu.c). */
+static void soft_reset_apply(void)
+{
+    usb_gamepad_back_start_host = !s_soft_reset || getenv("NGB_F1_MENU") != NULL;
 }
 
 static void nintendo_apply(void)   /* the controllers start with it (xbox_InputInit) */
 {
     xbox_InputNintendoLabels(!ngb_bind_nintendo_position());
+    soft_reset_apply();
 }
 
 void ngb_bind_load(void)
@@ -613,6 +621,14 @@ void ngb_bind_load(void)
             (void)val;   /* Hurricane: x2.1's own camera option and third-person start instead */
             continue;
         }
+        if (!strcmp(key, "start_back_reset")) {
+            s_soft_reset = atoi(val) != 0;
+            continue;
+        }
+        if (!strcmp(key, "dpad_camera_charging")) {
+            s_dpad_camera = atoi(val) != 0;
+            continue;
+        }
         if (!strcmp(key, "defaults")) {
             defaults = atoi(val);
             continue;
@@ -623,6 +639,10 @@ void ngb_bind_load(void)
                     s_prompts = i;
             continue;
         }
+        if (!strcmp(key, "button_resolution")) {
+            s_prompt_high = !SDL_strcasecmp(val, "high");
+            continue;
+        }
         if (!strcmp(key, "nintendo_layout"))   /* (a choice in the 0.9.56 test builds) */
             continue;
         if (!strcmp(key, "mouse_sensitivity")) {
@@ -630,17 +650,6 @@ void ngb_bind_load(void)
             v = (v + 12) / 25 * 25;
             s_mouse_pct = v < 25 ? 25 : v > 300 ? 300 : v;
             continue;
-        }
-        {
-            static const char *const swap_key[4] = { "swap_lb_lt", "swap_rb_rt", "swap_a_b", "swap_x_y" };
-            int which = -1;
-            for (int i = 0; i < 4; i++)
-                if (!strcmp(key, swap_key[i]))
-                    which = i;
-            if (which >= 0) {
-                s_swap[which] = atoi(val) != 0;
-                continue;
-            }
         }
         for (int a = 0; a < A_COUNT; a++) {
             if (strcmp(key, s_act[a].ini))
@@ -821,6 +830,35 @@ void ngb_bind_set_third_person_start(int on)
     save();
 }
 
+int ngb_bind_soft_reset(void)
+{
+    ensure();
+    return s_soft_reset;
+}
+
+void ngb_bind_set_soft_reset(int on)
+{
+    ensure();
+    s_soft_reset = on != 0;
+    soft_reset_apply();
+    s_gen++;
+    save();
+}
+
+int ngb_bind_dpad_camera(void)
+{
+    ensure();
+    return s_dpad_camera;
+}
+
+void ngb_bind_set_dpad_camera(int on)
+{
+    ensure();
+    s_dpad_camera = on != 0;
+    s_gen++;
+    save();
+}
+
 /* Camera Sensitivity: 25 to 300 percent in quarters; a step up or down (round) */
 int ngb_bind_mouse_sensitivity(void)
 {
@@ -863,6 +901,15 @@ static int camera_scale(int v)
     return v < 0 ? -m : m;
 }
 
+/* D-pad camera while charging an Ultimate Technique (Controls, #150): the charge holds Attack down and the left
+ * stick aims the release, so the D-pad, otherwise idle, turns the camera. Off unless chosen, and only in play --
+ * a menu (or a quick menu taking the controls) keeps its own D-pad. The stick is filled in before inversion and
+ * Camera Sensitivity, so it is turned just as the right stick is, in either view. */
+static int ut_camera_wanted(void)
+{
+    return s_dpad_camera && ngb_ut_charging() && !ngb_quick_frozen() && !ngb_quick_controls_active();
+}
+
 /* The right stick as the player wants the camera turned (in play only), for the view it turns now:
  * inverted, and at the Camera Sensitivity -- the controller's, the mouse's and the keys' alike. */
 static void apply_invert(XBOX_INPUT_STATE *st)
@@ -885,11 +932,32 @@ static void apply_invert(XBOX_INPUT_STATE *st)
     }
 }
 
+/* The right stick as it is this moment, as the game would read it (src/native_fps.c, for a picture between two of the
+ * game's readings): no buttons, so the pairs' timing (xbox_pad_remap) is not read twice. 0 if it is not the camera's. */
+int ngb_look_now(short *x, short *y)
+{
+    extern volatile int usb_gamepad_block;
+    XBOX_INPUT_STATE st;
+    if (usb_gamepad_block || ngb_quick_frozen() || ngb_menu_up_controls() || ut_camera_wanted())
+        return 0;
+    if (xbox_InputKeyboardActive()) {
+        if (xbox_InputGetState(0, &st) != 0)    /* (keys and mouse: nothing kept from one reading to the next) */
+            return 0;
+    } else {
+        if (xbox_InputGetStateRaw(0, &st) != 0)
+            return 0;
+        apply_invert(&st);
+    }
+    *x = st.Gamepad.sThumbRX;
+    *y = st.Gamepad.sThumbRY;
+    return 1;
+}
+
 /* The keyboard and mouse in play (src/keyboard.c): the pad as their bindings press it. */
 void ngb_bind_play_state(const Uint8 *k, Uint32 mouse, XBOX_INPUT_STATE *st, int look_x, int look_y)
 {
     ensure();
-    if (ngb_quick_frozen()) {
+    if (ngb_quick_mutes_pad()) {
         memset(&st->Gamepad, 0, sizeof st->Gamepad);
         return;
     }
@@ -897,10 +965,29 @@ void ngb_bind_play_state(const Uint8 *k, Uint32 mouse, XBOX_INPUT_STATE *st, int
     st->Gamepad.wButtons = 0;
     memset(st->Gamepad.bAnalogButtons, 0, sizeof st->Gamepad.bAnalogButtons);
     int quick = ngb_quick_controls_active();
-    for (int a = 0; a < A_QUICK_WEAPONS; a++)
+    int utcam = ut_camera_wanted();   /* (quick excluded there: its D-pad is its own) */
+    static unsigned eaten;   /* D-pad keys the camera had: no press from them until let go (#150) */
+    for (int a = 0; a < A_QUICK_WEAPONS; a++) {
+        if (a >= A_DPAD_UP && a <= A_DPAD_RIGHT) {
+            unsigned bit = 1u << (a - A_DPAD_UP);
+            int down = input_down(s_bind[a][0], k, mouse) || input_down(s_bind[a][1], k, mouse);
+            eaten = utcam && down ? eaten | bit : down ? eaten : eaten & ~bit;
+            if (utcam || (eaten & bit))
+                continue;
+        }
         if (((!quick || !quick_input(s_bind[a][0])) && input_down(s_bind[a][0], k, mouse)) ||
             ((!quick || !quick_input(s_bind[a][1])) && input_down(s_bind[a][1], k, mouse)))
             press(st, &s_act[a], 255, axes);
+    }
+    if (utcam) {
+        for (int a = A_DPAD_UP; a <= A_DPAD_RIGHT; a++)
+            if (input_down(s_bind[a][0], k, mouse) || input_down(s_bind[a][1], k, mouse)) {
+                if (a == A_DPAD_UP) axes[3] += 32767;
+                else if (a == A_DPAD_DOWN) axes[3] -= 32767;
+                else if (a == A_DPAD_LEFT) axes[2] -= 32767;
+                else axes[2] += 32767;
+            }
+    }
     st->Gamepad.sThumbLX = clamp_axis(axes[0]);
     st->Gamepad.sThumbLY = clamp_axis(axes[1]);
     st->Gamepad.sThumbRX = clamp_axis(axes[2]);
@@ -961,25 +1048,149 @@ static void hold_back_reset(DWORD port)   /* (the remap stepped aside: none of i
     memset(s_hb_back[i], 0, sizeof s_hb_back[i]);
 }
 
+/* What closes a menu (A, B, Start, Back), held as the menu gives way to play: nothing in play until let go,
+ * or A closing a chest's message box and still down did A's play action (#218). The rest goes on (Block held). */
+static uint8_t s_menu_held[5];   /* bits: 1 A, 2 B, 4 Start, 8 Back */
+static void menu_held_note(const XBOX_INPUT_STATE *st, DWORD port)
+{
+    const XBOX_GAMEPAD *g = &st->Gamepad;
+    s_menu_held[port < 5 ? port : 4] = (g->bAnalogButtons[XBOX_BUTTON_A] > 40 ? 1 : 0) |
+                                       (g->bAnalogButtons[XBOX_BUTTON_B] > 40 ? 2 : 0) |
+                                       (g->wButtons & XBOX_GAMEPAD_START ? 4 : 0) |
+                                       (g->wButtons & XBOX_GAMEPAD_BACK ? 8 : 0);
+}
+static void menu_held_drop(XBOX_INPUT_STATE *st, DWORD port)
+{
+    uint8_t *h = &s_menu_held[port < 5 ? port : 4];
+    XBOX_GAMEPAD *g = &st->Gamepad;
+    if ((*h & 1) && g->bAnalogButtons[XBOX_BUTTON_A] <= 40) *h &= ~1;
+    if ((*h & 2) && g->bAnalogButtons[XBOX_BUTTON_B] <= 40) *h &= ~2;
+    if ((*h & 4) && !(g->wButtons & XBOX_GAMEPAD_START)) *h &= ~4;
+    if ((*h & 8) && !(g->wButtons & XBOX_GAMEPAD_BACK)) *h &= ~8;
+    if (*h & 1) g->bAnalogButtons[XBOX_BUTTON_A] = 0;
+    if (*h & 2) g->bAnalogButtons[XBOX_BUTTON_B] = 0;
+    if (*h & 4) g->wButtons &= ~XBOX_GAMEPAD_START;
+    if (*h & 8) g->wButtons &= ~XBOX_GAMEPAD_BACK;
+}
+
+/* The triggers held on player 1's controller (src/costume_menu.c: a costume chosen with the right one, or Shift,
+ * is worn cursed; with the left one, or Ctrl, without it, and the game's choice is the Legendary Black Falcon
+ * itself). Only port 0, the one the game reads, and only as last read in the past half second: a controller that
+ * went away, or a second device whose trigger rests half down, does not leave it held. The keyboard's own pad
+ * (port 4, src/keyboard.c, whose Q and E are the triggers there) is left out: its keys are read as they are. */
+static uint8_t s_menu_lt, s_menu_rt;
+static uint64_t s_menu_at;
+static void menu_triggers_note(const XBOX_INPUT_STATE *st, DWORD port)
+{
+    if (port != 0)
+        return;
+    s_menu_rt = st->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] > 40;
+    s_menu_lt = st->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] > 40;
+    s_menu_at = SDL_GetTicks64();
+}
+static int menu_trigger_fresh(void)
+{
+    const uint64_t now = SDL_GetTicks64(), at = s_menu_at;
+    return at <= now && now - at < 500;   /* (read after now: just stored by the input thread) */
+}
+
+int ngb_curse_modifier_held(void)
+{
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    return (s_menu_rt && menu_trigger_fresh()) || (k && (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]));
+}
+
+int ngb_falcon_modifier_held(void)
+{
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    return (s_menu_lt && menu_trigger_fresh()) || (k && (k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL]));
+}
+
+/* Right Stick Aims the Bow (Controls, setting 59, #140), getting to the aim: the game takes a bow to its
+ * first-person aim when the left stick is pushed with the bow drawn (Projectile Weapon held). With the option on,
+ * while that button has been held a moment (alone: not a tap to shoot, nor Ninpo's pair) with a bow equipped, the
+ * left stick idle and the aim not up yet, the right stick's push is the left one's (and not the camera's). From
+ * there the aim's routine reads the right stick itself (src/camera.c). `st` is the pad as the game gets it, after
+ * the bindings: the right stick as the camera would be turned, which way matters little to get to the aim. */
+static void bow_aim_entry(XBOX_INPUT_STATE *st)
+{
+    extern int ngb_bow_aim_wanted(void);   /* src/camera.c */
+    static Uint64 held_since;
+    int b = ngb_game_button_for(4);         /* the game's Projectile Weapon */
+    int alone = b >= 0 && st->Gamepad.bAnalogButtons[b] > 40;
+    for (int i = 0; alone && i < 6; i++)    /* (A, B, X, Y, Black, White: the triggers may be held, Guard's) */
+        if (i != b && st->Gamepad.bAnalogButtons[i] > 40)
+            alone = 0;
+    Uint64 now = SDL_GetTicks64();
+    if (!alone) {
+        held_since = 0;
+        return;
+    }
+    if (!held_since)
+        held_since = now;
+    if (now - held_since < 200 || !ngb_bow_aim_wanted())
+        return;
+    int lx = st->Gamepad.sThumbLX, ly = st->Gamepad.sThumbLY, rx = st->Gamepad.sThumbRX, ry = st->Gamepad.sThumbRY;
+    if (abs(lx) > 8000 || abs(ly) > 8000 || (abs(rx) <= 12000 && abs(ry) <= 12000))
+        return;
+    st->Gamepad.sThumbLX = (SHORT)rx;
+    st->Gamepad.sThumbLY = (SHORT)ry;
+    st->Gamepad.sThumbRX = st->Gamepad.sThumbRY = 0;
+}
+
 void xbox_pad_remap(XBOX_INPUT_STATE *st, DWORD port)
 {
-    if (ngb_quick_frozen()) {
+    if (ngb_quick_mutes_pad()) {
         memset(&st->Gamepad, 0, sizeof st->Gamepad);
         hold_back_reset(port);
         return;
     }
     ensure();
-    if (ngb_menu_up()) {
+    menu_triggers_note(st, port);   /* (the pad as it is, before any rebinding) */
+    int menu = ngb_menu_up_controls();
+    {   /* NGB_MENU_UP_LOG=1: when the pad changes between the menus (as it is) and play (as bound) */
+        static int last = -1;
+        static const char *log = (const char *)1;
+        if (log == (const char *)1) log = getenv("NGB_MENU_UP_LOG");
+        if (log && port == 0 && menu != last) {
+            fprintf(stderr, "[PADMODE] %s at %llu ms\n", menu ? "menu (as it is)" : "play (as bound)", (unsigned long long)SDL_GetTicks64());
+            last = menu;
+        }
+    }
+    if (menu) {
         hold_back_reset(port);
+        menu_held_note(st, port);
         return;
+    }
+    static WORD dp_eaten[5];   /* a port's D-pad buttons the camera had: kept from the game until let go (4: the
+                                * keyboard's and touch pad's, src/keyboard.c) */
+    WORD dp = st->Gamepad.wButtons &
+              (XBOX_GAMEPAD_DPAD_UP | XBOX_GAMEPAD_DPAD_DOWN | XBOX_GAMEPAD_DPAD_LEFT | XBOX_GAMEPAD_DPAD_RIGHT);
+    WORD *eaten = &dp_eaten[port < 5 ? port : 4];
+    *eaten &= dp;   /* (one let go is free again) */
+    st->Gamepad.wButtons &= (WORD)~*eaten;
+    if (ut_camera_wanted()) {
+        /* The D-pad is taken for the camera before the pad's buttons are rebuilt: no D-pad action or pair
+         * fires from it while charging (nor as the charge ends, still held), and the game's camera sees the stick. */
+        *eaten = dp;
+        if (dp) {
+            int rx = (dp & XBOX_GAMEPAD_DPAD_RIGHT ? 32767 : 0) - (dp & XBOX_GAMEPAD_DPAD_LEFT ? 32767 : 0);
+            int ry = (dp & XBOX_GAMEPAD_DPAD_UP ? 32767 : 0) - (dp & XBOX_GAMEPAD_DPAD_DOWN ? 32767 : 0);
+            st->Gamepad.sThumbRX = clamp_axis((int)st->Gamepad.sThumbRX + rx);
+            st->Gamepad.sThumbRY = clamp_axis((int)st->Gamepad.sThumbRY + ry);
+            st->Gamepad.wButtons &= (WORD)~dp;
+        }
     }
     apply_invert(st);
     int quick = ngb_quick_controls_active();
     /* The controller as it is when nothing is rebound -- here or in the game's own Button Settings. */
     if (!quick && ((s_pad_identity && game_buttons_default()) || getenv("NGB_NO_PAD_REMAP"))) {
         hold_back_reset(port);
+        s_menu_held[port < 5 ? port : 4] = 0;   /* (as it is: the same button in play, nothing to hold back) */
+        bow_aim_entry(st);
         return;
     }
+    menu_held_drop(st, port);
     int v[P_COUNT], axes[4] = { 0 };
     pad_inputs(st, v);
     if (quick)
@@ -1071,6 +1282,7 @@ void xbox_pad_remap(XBOX_INPUT_STATE *st, DWORD port)
     for (int i = 0; i < 8; i++)
         if (held_back[i])
             an[i] = 0;
+    bow_aim_entry(st);
 }
 
 /* ---------- waiting for an input ---------- */

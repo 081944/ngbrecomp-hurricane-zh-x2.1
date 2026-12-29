@@ -138,6 +138,12 @@ debug knobs out once it is the default.
   to a new address made an image that stayed for the session. `NGB_D3D_NO_EVICT=1` keeps them (comparing),
   `NGB_D3D_TEXSTATS=1` logs the count and size once a second.
 
+- The upload ring (64 MB: every draw's vertices, indices and constants) is cached system memory on a discrete
+  GPU, and VMA's own choice elsewhere (#342): on a card without Resizable BAR, VMA put it in the CPU's window
+  into video memory, where one RTX 30-series under Windows copied at 0.4 GB/s and busy scenes went to slow
+  motion. The log's `[D3D] upload ring:` line says where it went. `NGB_D3D_RING=host` asks for system memory
+  on any GPU, `NGB_D3D_RING=device` (or any other value) keeps VMA's choice.
+
 - 2D quads above 1x (QuadSnap, QuadHlsl): an axis-aligned pretransformed 4-vertex quad (corners within a
   hundredth of a pixel: the pause menu's dagger has one at 181.4999) has its edges moved to the console's
   pixel boundaries, its texture coordinates moved with them, and each stage's coordinates clamped to the
@@ -230,6 +236,13 @@ GPU 5-10 ms; `NV2A_PACE_LOG=1` showed PFIFO held at the gate 1.5 s of every 2). 
 nothing; bigger kick-offs did: with the render thread, Direct3D_CreateDevice gets 256 KB ones in the title's
 own 1 MB buffer (0x3D9588, src/d3d/d3d.c; `NGB_D3D_KICKOFF_KB=n`, 0 the title's 32 KB). The attract demo on
 that phone: 30-40 fps stretches at 55-60, 48 -> 58.6 fps on average with the register changes.
+
+The push buffer's size (#369). With Display > Frame Rate on, the scene is walked two or more times a tick with nothing
+waited for between, about 0.7 KB a draw each time. In a heavy scene (650 draws) two walks fill the title's 1 MB, and the
+second slept in D3D_BlockOnTime until the render thread had drawn the first: the pacer took the wait for what a picture
+costs and went down to 60. With the render thread the buffer is 2 MB now (`NGB_TEST_PUSH_KB=n` another size). In a test
+with a buffer 256 KB small, 8.2 of a slow walk's 11.8 ms were that wait, and 342 pictures came of 600; at twice the
+size none waited and all 600 came. `NGB_NATIVE_LOG=1` shows the wait and what each walk writes.
 
 ## Calls taken (stage B, 0.9.57 default)
 

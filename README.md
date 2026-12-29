@@ -60,11 +60,19 @@ No game data is included. You need your own copy of the game and the x2.1 patch.
   Camera Sensitivity, Smoother Glow, Lower Detail Under Load and a Multithreaded Renderer (off unless chosen);
   under Gameplay an NG2-style d-pad Quick Menu for weapons, Ninpo and items, Essence-Only Charging, Skip Any
   Cutscene and Responsive Menus (each off unless chosen); cheats including Infinite Items (healing items, the
-  Talisman of Rebirth and the jewels), Infinite Projectiles and One Hit Kill, and an Unlocks page (difficulties,
-  costumes, Missions, the arcade game, Movie Theater; All Weapons, All Armlets and All Scrolls); a HUD on/off switch under Display and Positional Audio
+  Talisman of Rebirth and the jewels), Infinite Projectiles and One Hit Kill, and the unlocks (difficulties,
+  costumes, Missions, the arcade game, Movie Theater; All Weapons, All Armlets and All Scrolls) on the same page, with Lock Cheats;
+  Auto Guard among the cheats; under Gameplay Skip Death Screen and Auto Chapter Screen; under Controls Mouse Aims the Bow and
+  Right Stick Aims the Bow; under Display Keep 60 FPS, a Field of View (50, the game's, to 100), Menus and Screens (3:2 on a wide screen) and a HUD on/off switch; Default Settings on
+  every page; the game's Music, Sound Effects and Voice volumes and Positional Audio
   (Off / Clear / Mixed / Console, Mixed by default) under Sound; sound mixed on the PC (the game's DirectSound on a host mixer: positional 3D sound, the console's
   room reverb, and 5.1 surround with Audio Output Auto / Stereo / 5.1); about 250 MB of video memory at the default settings (was over 3 GB before 0.9.27), and
-  textures unused for 30 s give their memory back, so long sessions no longer run out of it.
+  textures unused for 30 s give their memory back, so long sessions no longer run out of it; SDL3 for controllers
+  on Windows and Linux, with the 2026 Steam Controller (since 1.0.7); since 1.2.5 Graphics > Menu Resolution (the
+  pause menu's Settings and Exit pages drawn at twice the size, or with a texture pack's plates) and Button
+  Resolution, BC7 `.dds` texture packs, Android touch controls moved and resized in their own editor, and the
+  support for a mod bringing over Sigma's air bow (`src/sigma_air_bow.c`; without such a mod the game is unchanged,
+  and x2.1's `ryu.chr` is the retail one).
 - The arcade Ninja Gaiden on the Han's bar cabinet and in the main menu (once unlocked), recompiled as programs
   of their own (`NinjaTrilogy.exe`, `NinjaTomoe.exe`; upstream #18): the game hands over to it and back. With the
   text in Chinese the game starts the Japanese build, as on the Xbox.
@@ -76,7 +84,7 @@ recompiled; its main-menu entry is not shown.
 
 ## Release files
 
-Each release on the [Releases](../../releases) page has these files (`<ver>` is the version, e.g. `0.9.57`). All of
+Each release on the [Releases](../../releases) page has these files (`<ver>` is the version, e.g. `1.2.3`). All of
 them need **your own vb-zh-x2.1 disc image** (the retail USA image with the vb-zh-x2.1 patch, or its extracted
 files); none of them holds game data.
 
@@ -136,7 +144,7 @@ to the arcade programs. Saves live in the app's own folder, so uninstalling dele
 ## Versions
 
 Releases follow the ngbrecomp version they are based on (`hurricane-v0.9.9` = ngbrecomp 0.9.9); our own
-updates on top of one add `-1`, `-2`, ... The window title shows it: `Ninja Gaiden Black Hurricane_x2.1_v0.9.57`.
+updates on top of one add `-1`, `-2`, ... The window title shows it: `Ninja Gaiden Black Hurricane_x2.1_v1.2.3`.
 
 ## Changes from ngbrecomp
 
@@ -161,6 +169,23 @@ Branch `hurricane`, merged with upstream as it moves on:
   camera. Camera Sensitivity, which changes only the speed, is kept.
 - Upstream's Intercept option (Gameplay, #109) is left out: x2.1 switches the Intercept in the game's own
   Controller Settings (Hurricane Pack / Black), and upstream's hand-written functions for it are the retail ones.
+- Upstream's costume picks with the triggers held at the Costume Selection (a cursed look, the Legendary Black
+  Falcon) are left out: x2.1 has the triggers itself (LT the Ninja of the Future, RT the cursed Ryu, both the Shinobi
+  Shozoku, at New Game, missions and Load Game). Upstream's remembered text language is left out too: x2.1 starts in
+  Chinese each time.
+- Upstream's Auto Guard hooks are in its retail sub_0001ACD0 (src/intercept.c, left out); here they are on x2.1's own,
+  lifted with its Intercept instruction (`src/hurricane_guard.c`, `tools/make_guard114.py` of the working folder).
+- The icon's picture is our own (upstream's code, our `ngb.ico`), and the Chinese glyphs' quads end before the next
+  row of x2.1's font page (`zh_glyph_bottom` in `src/pause_tab_hooks.c`).
+- Upstream's game file integrity check (1.1.10) is kept, its table (`src/game_manifest.h`) made from the vb-zh-x2.1
+  disc instead of the retail one (`tools/gen_manifest.c`: XXH64 of every non-XBE file, as `src/install.c` checks;
+  run on the retail disc it gives upstream's table byte for byte). Its messages name the vb-zh-x2.1 disc, in Chinese
+  then English.
+- `recomplauncher.json` (for RecompLauncher, since 1.2.5) names this fork, its programs (the Windows one in the
+  zip's `ngb-hurricane-zh-x2.1` folder) and the vb-zh-x2.1 disc (checked by its `NinjaFCJ.xbe`); upstream's Text
+  Language row is left out (Chinese at each start). Untested with the launcher itself.
+- Android: SDL's message box (the install's questions) is NgbActivity's own, its text scrolling above buttons that
+  stay on screen: SDL's put a long text over them.
 
 ## Building from source (Windows)
 

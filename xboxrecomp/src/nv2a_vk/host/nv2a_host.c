@@ -583,6 +583,23 @@ static inline void compat_host_enter(void) {}
 static inline void compat_host_leave(void) {}
 #endif
 
+/* This thread's time in the GPU's registers so far, their locks included (a log's, #369): counted once asked for */
+static int s_mmio_timed;
+static __thread int64_t t_mmio_us;
+static int64_t mmio_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+int64_t nv2a_vk_mmio_us(int on)
+{
+    if (on)
+        s_mmio_timed = 1;
+    return t_mmio_us;
+}
+
 uint64_t nv2a_vk_mmio_read(uint32_t off, unsigned size)
 {
     uint32_t rel;
@@ -596,10 +613,13 @@ uint64_t nv2a_vk_mmio_read(uint32_t off, unsigned size)
     b = block_for(off, &rel);
     if (!b)
         return 0;
+    const int64_t from = s_mmio_timed ? mmio_now_us() : 0;
     compat_host_enter();
     bql_lock();
     v = b->ops.read(&s_nv2a, rel, size);
     bql_unlock();
+    if (from)
+        t_mmio_us += mmio_now_us() - from;
     compat_host_leave();
     return v;
 }
@@ -619,10 +639,13 @@ void nv2a_vk_mmio_write(uint32_t off, uint64_t val, unsigned size)
     b = block_for(off, &rel);
     if (!b)
         return;
+    const int64_t from = s_mmio_timed ? mmio_now_us() : 0;
     compat_host_enter();
     bql_lock();
     b->ops.write(&s_nv2a, rel, val, size);
     bql_unlock();
+    if (from)
+        t_mmio_us += mmio_now_us() - from;
     compat_host_leave();
 }
 
@@ -670,6 +693,20 @@ void nv2a_vk_set_display_mode(uint32_t mode, uint32_t format, uint32_t pitch,
 
 static double s_refresh_hz = 60.0;
 volatile unsigned nv2a_pcrtc_start_writes;
+/* When each of the last 8 flips happened (CLOCK_MONOTONIC ns), by flip count & 7: written before the count
+ * moves, so the slot of the count read is whole. The FPS counter measures between flips with these. One writer:
+ * PCRTC_START is written under the BQL (nv2a_vk_mmio_write), so the count needs no atomic add. */
+volatile uint64_t nv2a_pcrtc_start_ns[8];
+
+void nv2a_pcrtc_note_flip(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    unsigned n = __atomic_load_n(&nv2a_pcrtc_start_writes, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&nv2a_pcrtc_start_ns[n & 7], (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&nv2a_pcrtc_start_writes, n, __ATOMIC_RELEASE);
+}
 /* When the last vblank began (g_get_monotonic_time); the renderer paces
  * its early presents from it. */
 volatile int64_t nv2a_vblank_us;
@@ -904,6 +941,12 @@ static void *vblank_thread(void *unused)
                 next.tv_sec++;
             }
             sleep_until(&next);
+            /* Far behind (the host stalled): on from now, not every missed tick at once, which had the game
+             * run at two or three times its speed until it had caught up (#244) */
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if ((int64_t)(now.tv_sec - next.tv_sec) * 1000000000LL + (now.tv_nsec - next.tv_nsec) > 100000000LL)
+                next = now;
         }
         if (nv2a_vblank_hold) {
             clock_gettime(CLOCK_MONOTONIC, &next);   /* resume from now */
@@ -1008,8 +1051,21 @@ static void *vblank_thread(void *unused)
             if (direct < 0)
                 direct = !(getenv("NV2A_PACE") && !strcmp(getenv("NV2A_PACE"), "tick"));
             bool ext = direct && ext_seen_us && tick_us - ext_seen_us < 100000;
-            for (int i = 0; i < 40 && __atomic_load_n(&nv2a_pcrtc_start_writes,
-                                                      __ATOMIC_ACQUIRE) == flips; i++)
+            /* At most 4 ms by the clock, not 40 naps of 0.1 ms: where the kernel rounds a short sleep up to a
+             * millisecond or more, those took 40 ms and more on every tick without a flip (a 30 fps movie's
+             * every other tick), the clock fell behind and movies played at 20 fps (#244) */
+            /* NV2A_FLIP_WAIT_MS: how long a tick waits for the title's flip (4 by default; #288: a title running
+             * a few ms late on a slow CPU misses the tick instead, where 0.9.73's naps waited 20 ms and more on
+             * Windows) */
+            static int wait_us = -1;
+            if (wait_us < 0) {
+                const char *e = getenv("NV2A_FLIP_WAIT_MS");
+                int ms = e ? atoi(e) : 4;
+                wait_us = (ms < 0 ? 0 : ms > 40 ? 40 : ms) * 1000;
+            }
+            int64_t flip_by = g_get_monotonic_time() + wait_us;
+            while (__atomic_load_n(&nv2a_pcrtc_start_writes, __ATOMIC_ACQUIRE) == flips &&
+                   g_get_monotonic_time() < flip_by)
                 vcpu_nap_us(100);
             if (ext) {
                 vcpu_nap_us(4000);   /* (its picture comes about 2 ms after the tick) */

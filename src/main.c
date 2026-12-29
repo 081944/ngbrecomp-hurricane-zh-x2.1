@@ -56,9 +56,12 @@
 #include "recomp_icall_feedback.h"
 #include "usb/ohci.h"
 #include "usb/usb_gamepad.h"
+#include "ingame_menu.h"
 extern void xbox_InputInit(void);
 #if defined(NGB_NV2A_VK)
+#include <SDL_locale.h>   /* SDL_GetPreferredLocales: the text language (#236); not SDL.h (its main) */
 #include "launcher.h"
+#include "texpack.h"
 #include "quick_select.h"
 
 /* Skip intro movie: see src/movie_skip.c. The kernel's open hook tells it
@@ -384,6 +387,15 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
         xbox_OhciHandleMmio(ep->ContextRecord, xbox_va))
         return EXCEPTION_CONTINUE_EXECUTION;
 
+    /* The renderer could not start and is saying so: the other renderer's start-up on the PFIFO thread
+     * crashing in the GPU's driver meanwhile (Mali, #196) ended the program before the message showed. That
+     * message ends it; this thread waits. */
+    if (ngb_renderer_fatal_elsewhere()) {
+        fprintf(stderr, "[CRASH] at RIP=0x%llX while the renderer's message is up: this thread waits\n",
+                (unsigned long long)ep->ContextRecord->Rip);
+        for (;;)
+            usleep(1000000);
+    }
     fprintf(stderr, "[CRASH] Access violation at RIP=0x%llX, fault addr=0x%llX (%s)\n",
             (unsigned long long)ep->ContextRecord->Rip,
             (unsigned long long)fault_addr, is_write ? "write" : "read");
@@ -889,11 +901,10 @@ static void *guest_main(void *unused)
                 g_apu_state ? "up" : "FAILED to initialise");
     }
     {
-        extern int ngb_pc_setting(int which);
         extern void ngb_audio_set_positional(int mode);
         extern void ngb_audio_set_output(int choice);
         extern void dsound_hle_set_hrtf_tables(uint32_t index, uint32_t filters);
-        ngb_audio_set_positional(ngb_pc_setting(23));   /* Positional Audio (#30, #86): Mixed unless chosen otherwise */
+        ngb_audio_set_positional(ngb_pc_setting(23));   /* Positional Audio (#30, #86): Console unless chosen otherwise */
         ngb_audio_set_output(ngb_pc_setting(25));       /* Audio Output: auto unless chosen */
         dsound_hle_set_hrtf_tables(0x395430, 0x383E70); /* DirectSound's full HRTF tables in this build */
     }
@@ -904,6 +915,8 @@ static void *guest_main(void *unused)
         char save_dir[4096];
         save_dir_path(save_dir, sizeof(save_dir));
         printf("Save directory: %s\n", save_dir);
+        extern void ngb_save_slots_fix(const char *save_dir);   /* src/save_slots.c: one save a slot number */
+        ngb_save_slots_fix(save_dir);
         xbox_path_init(s_game_dir, save_dir);
     }
     xbox_kernel_bridge_init();
@@ -1081,6 +1094,87 @@ static DWORD WINAPI mem_trace_thread(LPVOID arg)
 }
 #endif
 
+/* What the game kept elsewhere before the launcher named a folder -- a copy it installed earlier, portable or not --
+ * brought into that folder, once (src/launcher_data.c). false when the saves could not be: the old place is used on. */
+static bool s_bring_failed;
+static void env_file(const char *dir, const char *only, char *found, size_t n_found);
+static bool launcher_bring(const char *root)
+{
+    char base[4096] = "", flag[4200], save[4200], config[4200], env[4200], data[4200];
+    bool own_save = getenv("NGB_SAVE_DIR") != NULL, own_config = getenv("NGB_CONFIG_DIR") != NULL;   /* (they stay) */
+    FILE *f = NULL;
+    int flags = 0;
+
+    if (own_save && own_config)
+        return true;
+    if (ngb_portable_base(base, sizeof base)) {
+        snprintf(flag, sizeof flag, "%s/portable.txt", base);
+        f = fopen(flag, "r");
+    } else
+        base[0] = 0;
+    if (f) {
+        fclose(f);
+        flags = NGB_BRING_PORTABLE;
+        snprintf(save, sizeof save, "%s/userdata", base);
+        snprintf(config, sizeof config, "%s", save);
+        snprintf(env, sizeof env, "%s", save);
+    } else {
+        char named[4096];
+        save_dir_path(save, sizeof save);
+        ngb_config_dir(config, sizeof config, 0);
+        snprintf(env, sizeof env, "%s", save);
+        /* other folders named in env.txt, in the save folder or beside the program: those were in use */
+        for (int i = 0; i < 2; i++) {
+            const char *name = i ? "NGB_CONFIG_DIR" : "NGB_SAVE_DIR";
+            named[0] = 0;
+            env_file(env, name, named, sizeof named);
+            if (base[0])
+                env_file(base, name, named, sizeof named);
+            if (named[0]) {
+                snprintf(i ? config : save, sizeof save, "%s", named);
+                flags |= i ? NGB_BRING_CONFIG_NAMED : NGB_BRING_SAVE_NAMED;
+            }
+        }
+    }
+    ngb_mkdir(root);
+    snprintf(data, sizeof data, "%s/userdata", root);
+    ngb_mkdir(data);
+    return ngb_launcher_data_bring(own_save ? NULL : save, own_config ? NULL : config, env, flags, data) == 0;
+}
+
+/* Started by RecompLauncher, which names one folder for all a game writes (RECOMPLAUNCHER_DATA): as portable mode,
+ * in a "userdata" folder there, with the shader cache and the logs beside it, the F7 and F9 recordings there too,
+ * and no icon files in the desktop's folders. It wins over portable.txt; each location set explicitly still wins. */
+static bool launcher_init(void)
+{
+    const char *root = getenv("RECOMPLAUNCHER_DATA");
+    char dir[4200];
+
+    if (!root || !*root)
+        return false;
+    if (!launcher_bring(root)) {
+        s_bring_failed = true;
+        unsetenv("RECOMPLAUNCHER_DATA");   /* (the arcade, and this program after it, in the old place too) */
+        return false;
+    }
+    set_default("NGB_PORTABLE", "1");   /* (the setup does not offer portable mode: src/install.c) */
+    set_default("NGB_NO_ICON", "1");
+    set_default("NGB_CAPTURE_DIR", root);
+    snprintf(dir, sizeof dir, "%s/userdata", root);
+    ngb_mkdir(dir);
+    set_default("NGB_SAVE_DIR", dir);
+    set_default("NGB_CONFIG_DIR", dir);
+    snprintf(dir, sizeof dir, "%s/logs", root);
+    ngb_mkdir(dir);
+    set_default("NGB_LOG_DIR", dir);
+    snprintf(dir, sizeof dir, "%s/cache", root);
+    ngb_mkdir(dir);
+    snprintf(dir, sizeof dir, "%s/cache/shaders", root);
+    ngb_mkdir(dir);
+    set_default("NV2A_SHADER_CACHE", dir);
+    return true;
+}
+
 /* Portable mode (issue #4): a file named portable.txt beside the program -- beside the AppImage on
  * Linux -- keeps everything in a "userdata" folder there instead of the user's profile: the installed
  * game and the console's drive (about 11 GB), saves, settings, the shader cache and the log. Each
@@ -1109,9 +1203,71 @@ static void portable_init(void)
     }
 }
 
+/* env.txt: options (NAME=value a line, # a comment) set as from the environment, on a PC as on Android -- in the
+ * save folder (where log.txt is) or next to the program; what the environment itself sets wins. The issues' advice
+ * ("NV2A_TEX_DUMP in env.txt") had nowhere to go on Windows. */
+static char s_env_read[8400];
+static void env_file(const char *dir, const char *only, char *found, size_t n_found)   /* only: that one's value, nothing set */
+{
+    char path[4200], line[4096];
+    snprintf(path, sizeof path, "%s/env.txt", dir);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    for (int first = 1; fgets(line, sizeof line, f); first = 0) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *name = line;
+        if (first && !memcmp(name, "\xEF\xBB\xBF", 3))
+            name += 3;                                 /* (Notepad's UTF-8 mark) */
+        while (*name == ' ' || *name == '\t')
+            name++;
+        char *eq = strchr(name, '=');
+        if (name[0] == '#' || !eq || eq == name)
+            continue;
+        *eq = 0;
+        for (char *e = eq - 1; e > name && (*e == ' ' || *e == '\t'); e--)
+            *e = 0;
+        char *val = eq + 1;                            /* (spaces around it, and quotes, left out) */
+        while (*val == ' ' || *val == '\t')
+            val++;
+        size_t n = strlen(val);
+        while (n && (val[n - 1] == ' ' || val[n - 1] == '\t'))
+            val[--n] = 0;
+        if (n >= 2 && ((val[0] == '"' && val[n - 1] == '"') || (val[0] == '\'' && val[n - 1] == '\''))) {
+            val[n - 1] = 0;
+            val++;
+        }
+        if (only) {
+            if (*val && !*found && !strcmp(name, only))
+                snprintf(found, n_found, "%s", val);
+        } else if (*val && !getenv(name))              /* (an empty value: as if not there) */
+            setenv(name, val, 1);
+    }
+    fclose(f);
+    if (only)
+        return;
+    size_t used = strlen(s_env_read);                  /* (said in the log once it is open; the first read wins) */
+    snprintf(s_env_read + used, sizeof s_env_read - used, "%s%s", used ? ", then " : "", path);
+}
+
 int main(int argc, char **argv)
 {
-    portable_init();   /* before anything picks a folder (the log's, first) */
+    if (!launcher_init())
+        portable_init();   /* before anything picks a folder (the log's, first) */
+    { extern void ngb_app_id_setup(void); ngb_app_id_setup(); }   /* src/app_icon.c: before SDL's video starts */
+    {   /* (before the log, so its options take: NGB_HANG_DUMP and the rest) */
+        char dir[4096];
+        save_dir_path(dir, sizeof dir);
+        env_file(dir, NULL, NULL, 0);
+        if (ngb_portable_base(dir, sizeof dir))
+            env_file(dir, NULL, NULL, 0);
+    }
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--prepare")) {   /* the setup without a window (src/prepare.c), before the log takes its output */
+            char save[4096];
+            save_dir_path(save, sizeof save);
+            return ngb_prepare_main(argc, argv, s_bring_failed ? NULL : save);
+        }
 #if !defined(_WIN32) && !defined(__ANDROID__)   /* (Android: src/android_main.c sends it to log.txt and logcat) */
     /* No terminal and no file of the player's own (the Mac's Finder, Steam on Linux -- a Steam Deck in Game
      * Mode): the output to log.txt in the save folder, as on Windows, or a start that fails there leaves
@@ -1119,10 +1275,10 @@ int main(int argc, char **argv)
     struct stat out_st;
     bool to_file = fstat(STDOUT_FILENO, &out_st) == 0 && S_ISREG(out_st.st_mode);
     if (!getenv("NGB_TEST_HIDDEN") && !isatty(STDOUT_FILENO) && !to_file) {
-        char log[4200];
-        save_dir_path(log, sizeof log - 16);
-        ngb_mkdir(log);
-        strcat(log, "/log.txt");
+        char log[4200], dir[4096];
+        save_dir_path(dir, sizeof dir);
+        ngb_mkdir(dir);
+        ngb_log_path(log, sizeof log, dir, "log.txt");
         if (freopen(log, "w", stdout)) {
             dup2(fileno(stdout), STDERR_FILENO);
             setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1140,10 +1296,10 @@ int main(int argc, char **argv)
         freopen("CONOUT$", "w", stdout);
         freopen("CONOUT$", "w", stderr);
     } else {
-        char log[4096];
-        save_dir_path(log, sizeof log - 8);
-        ngb_mkdir(log);
-        strcat(log, "/log.txt");
+        char log[4200], dir[4096];
+        save_dir_path(dir, sizeof dir);
+        ngb_mkdir(dir);
+        ngb_log_path(log, sizeof log, dir, "log.txt");
         FILE *f = fopen(log, "w");      /* emptied, then both append */
         if (f) {
             fclose(f);
@@ -1151,12 +1307,20 @@ int main(int argc, char **argv)
             freopen(log, "a", stderr);
         }
     }
+    if (ngb_launcher_data_said()[0])
+        fprintf(stderr, "[LAUNCHER] %s", ngb_launcher_data_said());
+    if (s_env_read[0])
+        fprintf(stderr, "env.txt read: %s\n", s_env_read);
     if (getenv("NGB_MEM_TRACE"))
         CloseHandle(CreateThread(NULL, 0, mem_trace_thread, NULL, 0, NULL));
     if (getenv("NGB_HANG_DUMP"))
         CloseHandle(CreateThread(NULL, 0, hang_dump_thread,
                                  (LPVOID)(uintptr_t)atoi(getenv("NGB_HANG_DUMP")), 0, NULL));
 #else
+    if (ngb_launcher_data_said()[0])
+        fprintf(stderr, "[LAUNCHER] %s", ngb_launcher_data_said());
+    if (s_env_read[0])
+        fprintf(stderr, "env.txt read: %s\n", s_env_read);
     /* NGB_PTRACE_ANY=1: let any process of this user attach a debugger
      * (Yama's ptrace_scope 1 allows only ancestors), for stack dumps. */
 #ifdef __linux__
@@ -1172,6 +1336,14 @@ int main(int argc, char **argv)
             memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof *argv);
             argc--;
             i--;
+        }
+    /* --game <path> or --game=<path>: the same as the path alone */
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--game") && i + 1 < argc) {
+            memmove(&argv[i], &argv[i + 1], (size_t)(argc - i) * sizeof *argv);
+            argc--;
+        } else if (!strncmp(argv[i], "--game=", 7)) {
+            argv[i] += 7;
         }
 #if defined(NGB_NV2A_VK)
     {
@@ -1199,6 +1371,9 @@ int main(int argc, char **argv)
     printf("=== Ninja Gaiden Black - Static Recompilation ===\n");
     printf("Game directory: %s\n", s_game_dir);
     { extern void ngb_quick_set_game_dir(const char *); ngb_quick_set_game_dir(s_game_dir); }
+    { extern void ngb_hud_set_game_dir(const char *); ngb_hud_set_game_dir(s_game_dir); }   /* src/hud.c: Shuriken Icon */
+    { extern void ngb_app_icon_setup(const char *); ngb_app_icon_setup(s_game_dir); }   /* src/app_icon.c: the desktop's icon files */
+    { extern void ngb_gp_touch_saved(const char *); ngb_gp_touch_saved(s_save_dir); }   /* src/game_prompts.c: touch pieces kept */
 
 #if defined(_WIN32)
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
@@ -1262,6 +1437,7 @@ int main(int argc, char **argv)
             strcat(dir, "/textures");
             setenv("NV2A_TEX_REPLACE", dir, 1);
         }
+        pgraph_vk_texpack_set_enabled(cfg.texture_packs != 0);
         if (!getenv("NV2A_SHADER_CACHE")) {
             /* Compiled shaders, so a new effect only stutters once. */
             const char *xdg = getenv("XDG_CACHE_HOME"), *home = ngb_home();
@@ -1350,6 +1526,13 @@ int main(int argc, char **argv)
     /* Widescreen (16:9 and 16:10 alike: the game's anamorphic mode, shown
      * at the chosen shape) unless 4:3. */
     s_widescreen = cfg.aspect != ASPECT_4_3;
+    /* The text's language, which the game takes from the dashboard's at boot (#236): settings.ini's text_language,
+     * else the system's first preferred language -- Japanese on a Japanese system, as on a Japanese console. The
+     * disc has English and Japanese text only. */
+    /* Hurricane: not taken (user 2026-11-18) -- x2.1 sets the text to Chinese at every boot whatever the dashboard
+     * says (localization docs/17 section 7), and every build so far answered English; the dashboard stays English. */
+    xbox_XcLanguage = 1;
+    (void)cfg.text_language;
 #else
     {
         const char *ws = getenv("NGB_WIDESCREEN");
@@ -1359,14 +1542,16 @@ int main(int argc, char **argv)
     if (s_widescreen)
         xbox_XcVideoFlags |= XC_VIDEO_FLAGS_WIDESCREEN;
 #if defined(NGB_NV2A_VK)
-    if (s_widescreen) {   /* the 3D's shape: the game is kept in its 4:3 mode on a wide screen (src/pc_menu.c) */
+    if (s_widescreen) {   /* the 3D's shape: the game is kept in its widescreen mode on a wide screen (src/pc_menu.c) */
         extern void ngb_game_set_aspect_constant(double a);
         extern void ngb_game_aspect_init(int widescreen);
         ngb_game_set_aspect_constant(ngb_settings_aspect_ratio(&cfg));
-        ngb_game_aspect_init(1);   /* widescreen for the boot movie, 4:3 from the title (src/pc_menu.c) */
+        ngb_game_aspect_init(1);   /* the widescreen mode from the boot movie (src/pc_menu.c) */
     }
 #endif
 #if defined(NGB_NV2A_VK)
+    if (s_use_gpu && !s_headless)
+        nv2a_window_set_monitor(cfg.monitor);   /* (#197) */
     if (s_use_gpu && !s_headless &&
         nv2a_window_create(NGB_WINDOW_TITLE, cfg.width, cfg.height,
                            cfg.fullscreen, ngb_settings_aspect_ratio(&cfg),

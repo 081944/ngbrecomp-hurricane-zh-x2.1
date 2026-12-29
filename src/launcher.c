@@ -17,8 +17,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "launcher.h"
+#if defined(NGB_NV2A_VK)
+#include "nv2a_window.h"
+#endif
 #include "launcher_font.h"
 #include "port.h"
 
@@ -43,8 +49,8 @@ static const int SIZES_16_9[][2] = {
 static const int SIZES_16_10[][2] = {
     { 1280, 800 }, { 1440, 900 }, { 1680, 1050 }, { 1920, 1200 },
     { 2560, 1600 }, { 3840, 2400 }, { 0, 0 } };
-static const int SIZES_21_9[][2] = {     /* the "21:9" of the displays: 64:27 (2560 x 1080), 43:18 (3440 x 1440) */
-    { 1720, 720 }, { 2560, 1080 }, { 3440, 1440 }, { 5120, 2160 }, { 0, 0 } };
+static const int SIZES_21_9[][2] = {     /* the "21:9" of the displays: 64:27 (2560 x 1080), 43:18 (3440 x 1440), 12:5 (3840 x 1600, #233) */
+    { 1720, 720 }, { 2560, 1080 }, { 3440, 1440 }, { 3840, 1600 }, { 5120, 2160 }, { 0, 0 } };
 static const int SIZES_32_9[][2] = {     /* two 16:9 screens side by side (#74) */
     { 2560, 720 }, { 3840, 1080 }, { 5120, 1440 }, { 7680, 2160 }, { 0, 0 } };
 
@@ -98,6 +104,13 @@ static void snap_size(NgbSettings *s)
 
 void ngb_settings_snap_size(NgbSettings *s) { snap_size(s); }
 
+/* The touch controls' opacity (their button, Android): 30..100 percent in tens */
+int ngb_touch_opacity_value(int v)
+{
+    v = (v + 5) / 10 * 10;
+    return v < 30 ? 30 : v > 100 ? 100 : v;
+}
+
 /* The quick menu's size: 25 to 150 percent in quarters, or 0 (Off). A size saved before (in tens) is the
  * nearest quarter. */
 int ngb_quick_scale_value(int v)
@@ -120,11 +133,9 @@ int ngb_quick_scale_step(int v, int dir)
     return order[(i + (dir < 0 ? n - 1 : 1)) % n];
 }
 
-void ngb_settings_load(NgbSettings *s)
+/* The settings as a first start has them (and Default Settings puts back, src/ingame_menu.c) */
+void ngb_settings_defaults(NgbSettings *s)
 {
-    char path[1100], line[256];
-    FILE *f;
-
     memset(s, 0, sizeof *s);   /* off unless set: All Costumes, All Difficulties, the unlocks, 4:3 movies... */
     s->aspect = ASPECT_16_9;
     s->width = 1280;
@@ -142,20 +153,34 @@ void ngb_settings_load(NgbSettings *s)
     s->msaa = 1;
     s->shadow_scale = 1;   /* the console's (Original): 0.9.45; 4x before */
     s->quick_menu_freeze = 1;
-    s->positional_audio = 3;  /* mixed: half the filters, half a pan by direction -- easiest to place (#126); clear
-                               * (2) was the default from 0.9.40 to 0.9.51 */
+    s->positional_audio = 1;  /* console: the sound chip's filters and crosstalk, as a console sounds (#270); mixed (3)
+                               * was the default from 0.9.52 to 0.9.80, clear (2) from 0.9.40 to 0.9.51 */
     s->show_hud = 1;
+    s->smooth_glow = 2;   /* Bloom On (#270): the game's bloom, steady at any render scale */
+    s->texture_packs = 1; /* Custom texture packs On (#344) */
+    s->talisman = 1;
+    s->mouse_bow_aim = 1;   /* (the mouse did nothing while aiming: on, it only adds the aim to it, #218) */
     s->quick_menu_scale = 0;    /* the quick menu off unless chosen (Gameplay) */
+    s->touch_opacity = 100;     /* (the touch controls as 1.0.2 drew them) */
+    s->touch_autohide = 0;      /* the touch controls always shown unless their hide button says (#285) */
     s->skip_intro = 0;
     s->show_launcher = 1;
+}
 
+void ngb_settings_load(NgbSettings *s)
+{
+    char path[1100], line[256];
+    FILE *f;
+
+    ngb_settings_defaults(s);
     config_path(path, sizeof path, 0);
     f = fopen(path, "r");
     printf("Settings: %s%s\n", path, f ? "" : " (not there yet: the defaults)");
     if (!f)
         return;
     s->width = s->height = 0;
-    int defaults = 0;   /* the defaults the file was written under (0: before 0.9.40, 3: 0.9.40, 4: 0.9.44, 5: 0.9.52) */
+    int defaults = 0;   /* the defaults the file was written under (0: before 0.9.40, 3: 0.9.40, 4: 0.9.44, 5: 0.9.52, 6: 0.9.81,
+                         * 7: 1.0.3) */
     while (fgets(line, sizeof line, f)) {
         char key[64], val[128];
         if (sscanf(line, " %63[^= ] = %127[^\r\n]", key, val) != 2)
@@ -200,21 +225,70 @@ void ngb_settings_load(NgbSettings *s)
             s->unlock[2] = atoi(val) != 0;
         } else if (!strcmp(key, "audio_output")) {
             s->audio_output = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);   /* 0 auto, 1 stereo, 2 5.1 */
+        } else if (!strcmp(key, "hud_style")) {
+            s->hud_style = atoi(val) != 0;
+        } else if (!strcmp(key, "talisman_of_rebirth")) {
+            s->talisman = atoi(val) != 0;
+        } else if (!strcmp(key, "frame_interpolation")) {
+            s->frame_interp = atoi(val) < 0 ? 0 : atoi(val) > 3 ? 3 : atoi(val);   /* 0 off, 1 Full Rate, 2 Half Rate, 3 2x */
+        } else if (!strcmp(key, "frame_rate")) {
+            s->frame_rate = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);   /* 0 60 FPS, 1 120 FPS (Fixed), 2 Variable */
+        } else if (!strcmp(key, "vfr_fps_limit")) {
+            s->vfr_fps_limit = atoi(val) != 0;
+        } else if (!strcmp(key, "text_language")) {
+            s->text_language = !SDL_strncasecmp(val, "en", 2) ? 1 : !SDL_strncasecmp(val, "ja", 2) ? 2 : 0;   /* english, en, Japanese, ja... */
+        } else if (!strcmp(key, "bow_crosshair")) {
+            s->bow_crosshair = atoi(val) != 0;
+        } else if (!strcmp(key, "touch_opacity")) {
+            s->touch_opacity = ngb_touch_opacity_value(atoi(val));
+        } else if (!strcmp(key, "touch_autohide")) {
+            s->touch_autohide = atoi(val) == 1;
+        } else if (!strcmp(key, "fov")) {
+            s->fov = (atoi(val) + 2) / 5 * 5;   /* (the menus step in fives) */
+            if (s->fov != 0 && (s->fov < 55 || s->fov > 100))
+                s->fov = 0;
+        } else if (!strcmp(key, "gpu_driver")) {   /* (0.9's numbers, Auto, System, Turnip: ignored, #151) */
+            s->gpu_driver = !SDL_strncasecmp(val, "turnip", 6);
+        } else if (!strcmp(key, "keep_60fps")) {
+            s->keep_60fps = atoi(val) != 0;
+        } else if (!strcmp(key, "menu_aspect")) {
+            s->menu_aspect = atoi(val) != 0;
+        } else if (!strcmp(key, "boss_names")) {
+            s->boss_names = atoi(val) < 0 || atoi(val) > 2 ? 0 : atoi(val);
+        } else if (!strcmp(key, "mouse_bow_aim")) {
+            s->mouse_bow_aim = atoi(val) != 0;
+        } else if (!strcmp(key, "right_stick_bow_aim")) {
+            s->right_stick_bow_aim = atoi(val) != 0;
+        } else if (!strcmp(key, "shuriken_icon")) {
+            s->shuriken_icon = atoi(val) != 0;
+        } else if (!strcmp(key, "skip_death_screen")) {
+            s->skip_death_screen = atoi(val) != 0;
+        } else if (!strcmp(key, "auto_chapter_screen")) {
+            s->auto_chapter_screen = atoi(val) != 0;
+        } else if (!strcmp(key, "hud_aspect")) {
+            s->hud_aspect = atoi(val) != 0;
+        } else if (!strcmp(key, "cheats_unlocked")) {
+            s->cheats_unlocked = atoi(val) != 0;
         } else if (!strcmp(key, "show_hud")) {
             s->show_hud = atoi(val) != 0;
         } else if (!strcmp(key, "positional_audio")) {
-            s->positional_audio = atoi(val) < 0 ? 0 : atoi(val) > 3 ? 3 : atoi(val);   /* 0 off, 1 console, 2 clear, 3 mixed */
-        } else if (!strcmp(key, "smoother_glow")) {
-            s->smooth_glow = atoi(val) != 0;
+            s->positional_audio = atoi(val) < 0 || atoi(val) > 3 ? 1 : atoi(val);   /* 0 off, 1 console, 2 clear, 3 mixed */
+        } else if (!strcmp(key, "smoother_glow")) {   /* before 0.9.73: On either way now (#270) */
+            s->smooth_glow = 2;
+        } else if (!strcmp(key, "bloom")) {   /* 2 On, 3 Off; 0 Original and 1 Reduced are On now (#270) */
+            s->smooth_glow = atoi(val) == 3 ? 3 : 2;
+        } else if (!strcmp(key, "menu_resolution")) {
+            s->menu_high = !strcmp(val, "high");
+        } else if (!strcmp(key, "texture_packs")) {
+            s->texture_packs = atoi(val) != 0;
+        } else if (!strcmp(key, "monitor")) {
+            s->monitor = atoi(val) < 0 ? 0 : atoi(val) > 8 ? 8 : atoi(val);
         } else if (!strcmp(key, "detail_under_load")) {
             s->detail_under_load = atoi(val) != 0;
         } else if (!strcmp(key, "defaults")) {
             defaults = atoi(val);
         } else if (!strcmp(key, "render_thread")) {
             s->render_thread = atoi(val) != 0;
-        } else if (!strcmp(key, "gpu_driver")) {
-            /* (3, the old Package, is Turnip now: that choice imported a Turnip build) */
-            s->gpu_driver = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);
         } else if (!strcmp(key, "essence_only_charging")) {
             s->essence_charging = atoi(val) != 0;
         } else if (!strcmp(key, "skip_any_cutscene")) {
@@ -236,6 +310,8 @@ void ngb_settings_load(NgbSettings *s)
         }
     }
     fclose(f);
+    if (s->frame_rate)
+        s->frame_interp = 0;   /* the two exclude each other: Frame Rate wins when a file has both */
     /* defaults 1 and 2 were builds between 0.9.39 and 0.9.40, never released, that had turned the Multithreaded
      * Renderer on and (1) made Console the Positional Audio default: both back */
     if (defaults == 1 || defaults == 2) {
@@ -246,26 +322,30 @@ void ngb_settings_load(NgbSettings *s)
     /* 0.9.43 had Skip Any Cutscene on unless turned off, and wrote it on into every file it saved: off unless chosen */
     if (defaults == 3)
         s->skip_cutscenes = 0;
-    /* 0.9.52 made Mixed the Positional Audio default (#126): a file from before with Clear, the old default, gets it
-     * once (a Clear chosen on purpose included: the file cannot tell, and it is one change back) */
-    if (defaults < 5 && s->positional_audio == 2)
-        s->positional_audio = 3;
+    /* 0.9.81 made Console the default for everyone (#270: it now matches a console's capture): every file from before
+     * gets it once, whatever it had */
+    if (defaults < 6)
+        s->positional_audio = 1;
     snap_size(s);
 }
 
 void ngb_settings_save(const NgbSettings *s)
 {
-    char path[1100];
+    char path[1100], tmp[1140];
     FILE *f;
+    static int seq;
 
+    /* Written whole to a file of its own, then put in place: the menus (renderer thread) and F11 (the
+     * window's thread) can save at once, and a reader never sees half a file. */
     config_path(path, sizeof path, 1);
-    f = fopen(path, "w");
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED));
+    f = fopen(tmp, "w");
     if (!f) {
         fprintf(stderr, "settings: cannot write %s: %s\n", path, strerror(errno));
         return;
     }
     fprintf(f, "# Ninja Gaiden Black settings (the settings screen writes this file)\n");
-    fprintf(f, "defaults = 5\n");
+    fprintf(f, "defaults = 7\n");
     fprintf(f, "aspect = %s\n", ASPECT_NAMES[s->aspect]);
     fprintf(f, "window = %dx%d\n", s->width, s->height);
     fprintf(f, "fullscreen = %d\n", s->fullscreen);
@@ -281,21 +361,58 @@ void ngb_settings_save(const NgbSettings *s)
     fprintf(f, "unlock_movie_theater = %d\n", s->unlock[2]);
     fprintf(f, "movie_ratio = %s\n", s->movie_43 ? "4:3" : "16:9");
     fprintf(f, "shadow_resolution = %d\n", s->shadow_scale);
-    fprintf(f, "smoother_glow = %d\n", s->smooth_glow);
+    fprintf(f, "bloom = %d\n", s->smooth_glow);   /* 2 On, 3 Off */
+    fprintf(f, "texture_packs = %d\n", s->texture_packs);
+    fprintf(f, "menu_resolution = %s\n", s->menu_high ? "high" : "original");
+    fprintf(f, "monitor = %d\n", s->monitor);
     fprintf(f, "detail_under_load = %d\n", s->detail_under_load);
     fprintf(f, "render_thread = %d\n", s->render_thread);
-    fprintf(f, "gpu_driver = %d\n", s->gpu_driver);
     fprintf(f, "essence_only_charging = %d\n", s->essence_charging);
     fprintf(f, "skip_any_cutscene = %d\n", s->skip_cutscenes);
     fprintf(f, "responsive_menus = %d\n", s->responsive_menus);
     fprintf(f, "positional_audio = %d\n", s->positional_audio);
     fprintf(f, "show_hud = %d\n", s->show_hud);
+    fprintf(f, "hud_style = %d\n", s->hud_style);
+    fprintf(f, "hud_aspect = %d\n", s->hud_aspect);
+    fprintf(f, "cheats_unlocked = %d\n", s->cheats_unlocked);
+    fprintf(f, "talisman_of_rebirth = %d\n", s->talisman);
+    fprintf(f, "bow_crosshair = %d\n", s->bow_crosshair);
+    fprintf(f, "shuriken_icon = %d\n", s->shuriken_icon);
+    fprintf(f, "skip_death_screen = %d\n", s->skip_death_screen);
+    fprintf(f, "auto_chapter_screen = %d\n", s->auto_chapter_screen);
+    fprintf(f, "mouse_bow_aim = %d\n", s->mouse_bow_aim);
+    fprintf(f, "right_stick_bow_aim = %d\n", s->right_stick_bow_aim);
+    fprintf(f, "fov = %d\n", s->fov);
+    fprintf(f, "boss_names = %d\n", s->boss_names);
+    fprintf(f, "menu_aspect = %d\n", s->menu_aspect);
+    fprintf(f, "keep_60fps = %d\n", s->keep_60fps);
+    fprintf(f, "touch_opacity = %d\n", ngb_touch_opacity_value(s->touch_opacity));
+    fprintf(f, "touch_autohide = %d\n", s->touch_autohide);
+#ifdef __ANDROID__
+    fprintf(f, "gpu_driver = %s\n", s->gpu_driver ? "turnip" : "phone");
+#endif
+    fprintf(f, "text_language = %s\n", s->text_language == 2 ? "japanese" : s->text_language == 1 ? "english" : "auto");
+    fprintf(f, "frame_interpolation = %d\n", s->frame_interp);
+    fprintf(f, "frame_rate = %d\n", s->frame_rate);
+    fprintf(f, "vfr_fps_limit = %d\n", s->vfr_fps_limit);
     fprintf(f, "audio_output = %d\n", s->audio_output);
     fprintf(f, "quick_menu_freeze = %d\n", s->quick_menu_freeze);
     fprintf(f, "quick_menu_scale = %d\n", ngb_quick_scale_value(s->quick_menu_scale));
     fprintf(f, "skip_intro = %d\n", s->skip_intro);
     fprintf(f, "show_settings_at_startup = %d\n", s->show_launcher);
-    fclose(f);
+    if (fclose(f) != 0) {
+        remove(tmp);
+        return;
+    }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING))
+#else
+    if (rename(tmp, path) != 0)
+#endif
+    {
+        fprintf(stderr, "settings: cannot write %s\n", path);
+        remove(tmp);
+    }
 }
 
 double ngb_settings_aspect_ratio(const NgbSettings *s)
@@ -303,7 +420,26 @@ double ngb_settings_aspect_ratio(const NgbSettings *s)
     switch (s->aspect) {
     case ASPECT_4_3:   return 4.0 / 3.0;
     case ASPECT_16_10: return 16.0 / 10.0;
-    case ASPECT_21_9:  return 64.0 / 27.0;
+    case ASPECT_21_9: {
+        /* "21:9" is three shapes among monitors: 64:27 (2560 x 1080), 43:18 (3440 x 1440) and 12:5 (3840 x 1600).
+         * The screen's own between them, as the window is or the display in fullscreen; 64:27 drew bars a few
+         * dozen pixels wide at the sides of the other two (#233). */
+        int w = s->width, h = s->height;
+#if defined(NGB_NV2A_VK)
+        int ew, eh;
+        if (nv2a_window_extent(&ew, &eh) == 0) {   /* the game's window as it is: followed as it changes (src/ingame_menu.c) */
+            w = ew;
+            h = eh;
+        } else if (s->fullscreen) {
+            return 64.0 / 27.0;                    /* (the display's shape once the window is up) */
+        }
+#endif
+        /* Phones are wide too, 18:9 to 20:9 (2340 x 1080, 2400 x 1080): the screen's own from 2:1 (#262). */
+        double r = h > 0 ? (double)w / h : 0, lo = 2.0, hi = 12.0 / 5.0;
+        if (r < lo * 0.995 || r > hi * 1.005)      /* (a little either side: sizes rounded by display scaling) */
+            return 64.0 / 27.0;
+        return r < lo ? lo : r > hi ? hi : r;
+    }
     case ASPECT_32_9:  return 32.0 / 9.0;
     default:           return 16.0 / 9.0;
     }
@@ -553,9 +689,12 @@ int ngb_launcher_run(NgbSettings *s)
         fprintf(stderr, "settings screen: %s\n", SDL_GetError());
         return 1;                /* no screen: just start */
     }
+    nv2a_mouse_filter_install(); /* motions the player didn't make (alt-tab back, a pointer at rest): none (#281) */
     win = SDL_CreateWindow(NGB_WINDOW_TITLE, SDL_WINDOWPOS_CENTERED,
                            SDL_WINDOWPOS_CENTERED, LW, LH,
                            SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_StopTextInput();         /* no typing here: no input method's window over it (see present_sdl.c) */
+    { extern void ngb_app_icon_window(void *); ngb_app_icon_window(win); }   /* (src/app_icon.c) */
     r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED |
                                           SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (r == NULL && win)

@@ -6,11 +6,12 @@
 # Compiles the game and the xboxrecomp toolkit (xboxrecomp/ in this
 # repository, or XBOXRECOMP_DIR) in an Ubuntu 22.04 container (Dockerfile here), so the
 # AppImage needs only glibc 2.35, and packs it with appimagetool into
-# <out-dir>/NinjaGaidenBlack-x86_64.AppImage.
+# <out-dir>/NinjaGaidenBlack-<arch>.AppImage, for the machine it runs on: x86_64, or aarch64 on a
+# 64-bit ARM Linux machine (that one builds, but is not tested: no ARM Linux machine here).
 #
 # The recompiled code must already be generated (tools/pipeline.sh). The
-# AppImage holds the program and the libraries a system may lack (SDL2,
-# glib, libepoxy; libstdc++ linked in). It holds no game data:
+# AppImage holds the program and the libraries a system may lack (SDL3
+# with sdl2-compat, glib, libepoxy; libstdc++ linked in). It holds no game data:
 # the first launch asks for the player's disc image and installs the files
 # into ~/.local/share/NinjaGaidenBlack/game (see src/install.c).
 set -euo pipefail
@@ -63,6 +64,9 @@ for lib in $(ldd "$app/usr/bin/NinjaGaidenBlack" | awk "/=>/ {print \$3}"); do
     libSDL2-2.0.so*|libglib-2.0.so*|libpcre.so*|libepoxy.so*) cp -L "$lib" "$app/usr/lib/" ;;
     esac
 done
+# SDL3, which sdl2-compat (the libSDL2 above) opens at run time, so ldd does not list it;
+# found beside it through the run path set below.
+cp -L /usr/local/lib/libSDL3.so.0 "$app/usr/lib/"
 
 # The setup window: Qt and what it needs that a system may lack, and the
 # xcb and Wayland platform plugins (found through qt.conf beside it).
@@ -110,14 +114,15 @@ cp "$here/../shader-seed/states.bin" "$here/../shader-seed/pipelines.bin" \
 # The fonts built into the program (SIL Open Font License): their licences.
 mkdir -p "$app/usr/share/licenses/NinjaGaidenBlack"
 cp "$repo"/assets/fonts/OFL-*.txt "$app/usr/share/licenses/NinjaGaidenBlack/"
-cp "$repo"/assets/prompts/License-Xelu.txt "$app/usr/share/licenses/NinjaGaidenBlack/"
 cp "$repo/LICENSE" "$repo/THIRD_PARTY.md" "$app/usr/share/licenses/NinjaGaidenBlack/"
 cp "$repo/src/d3d/NOTICE" "$app/usr/share/licenses/NinjaGaidenBlack/NOTICE-renderer.txt"
+cp "$repo/src/LICENSE-Pillow.txt" "$app/usr/share/licenses/NinjaGaidenBlack/"
 cp "$toolkit/LICENSE" "$app/usr/share/licenses/NinjaGaidenBlack/LICENSE-xboxrecomp.txt"
 cp "$toolkit/NOTICE" "$app/usr/share/licenses/NinjaGaidenBlack/NOTICE-xboxrecomp.txt"
 cp "$toolkit/LICENSES/LGPL-2.1.txt" "$app/usr/share/licenses/NinjaGaidenBlack/"
 cp "$here/ngb.png" "$app/ninja-gaiden-black.png"
 cp "$here/ngb.png" "$app/.DirIcon"
+cp "$repo/recomplauncher.json" "$app/"   # how RecompLauncher sets the game up: read from the AppImage's root
 cat > "$app/ninja-gaiden-black.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -128,6 +133,7 @@ Exec=NinjaGaidenBlack %f
 Icon=ninja-gaiden-black
 Categories=Game;ActionGame;
 Terminal=false
+StartupWMClass=ninja-gaiden-black
 DESKTOP
 cat > "$app/AppRun" <<'APPRUN'
 #!/bin/sh
@@ -138,17 +144,18 @@ exec "$here/usr/bin/NinjaGaidenBlack" "$@"
 APPRUN
 chmod +x "$app/AppRun"
 
-tool=$here/.cache/appimagetool-x86_64.AppImage
+arch=$(uname -m)   # x86_64 or aarch64
+tool=$here/.cache/appimagetool-$arch.AppImage
 if [ ! -x "$tool" ]; then
     mkdir -p "$here/.cache"
-    wget -qO "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+    wget -qO "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage
     chmod +x "$tool"
 fi
 # Update information for AppImageUpdate and the like (#115): the newest release on GitHub, pre-releases
 # included, by the .zsync made beside the AppImage (zsyncmake, in the current folder), which goes up with each release
 command -v zsyncmake >/dev/null || { echo "zsyncmake is needed for the .zsync file (zsync package)"; exit 1; }
-(cd "$out" && ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream \
-    -u "gh-releases-zsync|gamboozino|ngbrecomp|latest-all|NinjaGaidenBlack-x86_64.AppImage.zsync" "$app" \
-    "$out/NinjaGaidenBlack-x86_64.AppImage" >"$out/appimagetool.log" 2>&1) ||
+(cd "$out" && ARCH=$arch "$tool" --appimage-extract-and-run --no-appstream \
+    -u "gh-releases-zsync|gamboozino|ngbrecomp|latest-all|NinjaGaidenBlack-$arch.AppImage.zsync" "$app" \
+    "$out/NinjaGaidenBlack-$arch.AppImage" >"$out/appimagetool.log" 2>&1) ||
     { tail -20 "$out/appimagetool.log"; exit 1; }
-ls -la "$out/NinjaGaidenBlack-x86_64.AppImage" "$out/NinjaGaidenBlack-x86_64.AppImage.zsync"
+ls -la "$out/NinjaGaidenBlack-$arch.AppImage" "$out/NinjaGaidenBlack-$arch.AppImage.zsync"

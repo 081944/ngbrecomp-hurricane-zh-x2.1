@@ -234,6 +234,7 @@ typedef struct TextureBinding {
     uint32_t gen_levels;   /* xboxrecomp: mip levels generated on upload */
     uint64_t pack_id;      /* xboxrecomp: texture pack id (texpack.c) */
     bool replaced;         /* xboxrecomp: showing the pack's image */
+    bool pack_enabled;     /* xboxrecomp: pgraph_vk_texpack_enabled() when created (#344) */
     float repl_scale;      /* xboxrecomp: its size over the title's */
 } TextureBinding;
 
@@ -586,6 +587,8 @@ void pgraph_vk_drop_textures(PGRAPHState *pg);
 
 /* texpack.c: texture dumping and replacement */
 bool pgraph_vk_texpack_active(void);
+void pgraph_vk_texpack_set_enabled(bool enabled);
+bool pgraph_vk_texpack_enabled(void);
 uint64_t pgraph_vk_texpack_id(uint64_t content_hash, const TextureShape *s);
 bool pgraph_vk_texpack_has(uint64_t id);
 uint8_t *pgraph_vk_texpack_load(uint64_t id, int *w, int *h);
@@ -598,7 +601,13 @@ void pgraph_vk_texpack_register(uint32_t addr, const void *bytes, uint32_t len,
                                 const uint8_t *rgba, int w, int h);
 uint64_t pgraph_vk_texpack_mem_id(uint64_t addr, const void *bytes, uint32_t len);
 void pgraph_vk_texpack_dump_raw(uint64_t id, const void *data, size_t len);
+void pgraph_vk_texpack_own(uint32_t addr, uint32_t len);
+bool pgraph_vk_texpack_is_own(uint32_t addr);
 void pgraph_vk_texpack_free(uint8_t *px);
+int pgraph_vk_texpack_kind(uint64_t id);
+bool pgraph_vk_texpack_is_mem(uint64_t id);
+uint8_t *pgraph_vk_texpack_read(uint64_t id, size_t *len);
+void pgraph_vk_texpack_free_read(uint8_t *p);
 bool pgraph_vk_texpack_format_ok(VkFormat fmt);
 void pgraph_vk_texpack_dump(uint64_t id, const void *data, int w, int h,
                             VkFormat fmt, VkComponentMapping map);

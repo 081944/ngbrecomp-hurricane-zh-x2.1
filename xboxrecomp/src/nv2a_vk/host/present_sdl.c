@@ -32,12 +32,23 @@
 #endif
 
 #define FRAMES_IN_FLIGHT 2
-#define MAX_SWAP_IMAGES 8
+#define MAX_SWAP_IMAGES 16
 
 static SDL_Window *s_window;
+void nv2a_window_made(void *sdl_window);
 static double s_aspect = 4.0 / 3.0;
 static int s_vsync;                /* 0 off, 1 mailbox, 2 adaptive, 3 FIFO */
 static volatile bool s_resized;
+
+/* A display-mode change (windowed, fullscreen, borderless) is made on the window's thread while frames are
+ * presented from others. With V-Sync off, presenting immediately right through the change hard-froze a whole
+ * system (a GTX 1060 laptop on driver 581.80 with an external screen, ngb-recomp #227; with V-Sync on it never did).
+ * So the window's thread raises s_switching and waits (up to 200 ms) for a present or swapchain under way to finish
+ * (s_in_present), presents and swapchains wait until it is done, and the swapchains made in the second after it (the new size comes
+ * in a few events) are FIFO, which waits for the display; then the chosen mode is back. */
+static int s_switching, s_in_present;
+static int64_t s_fifo_until;   /* monotonic us: FIFO until then, V-Sync off (0: no hold) */
+static bool s_fifo_held;       /* the last swapchain asked for was FIFO for the hold, not by the setting */
 
 static VkInstance s_instance;
 #ifdef __APPLE__
@@ -56,22 +67,6 @@ static VkFormat s_format;
 static VkExtent2D s_extent;
 static bool s_system_turns;   /* the system turns the pictures for the display (swapchain_create) */
 static bool s_swapchain_color;   /* its images can be drawn into (the overlay picture, layer_draw) */
-
-/* The window's size now against the swapchain's: they must agree, and the
- * present results do not say so on a system-turned surface (SUBOPTIMAL is
- * the word for the turning there, taken as such). A swapchain built in the
- * moment the surface settles (the game's first frames, a phone's bars
- * hiding) stays offset for good -- the picture dropped low with a black
- * band above -- so each present takes a look and orders the rebuild. */
-static void drawable_check(void)
-{
-    if (!s_window || !s_swapchain)
-        return;
-    int w, h;
-    SDL_Vulkan_GetDrawableSize(s_window, &w, &h);
-    if (w > 0 && h > 0 && ((uint32_t)w != s_extent.width || (uint32_t)h != s_extent.height))
-        s_resized = true;
-}
 
 static VkCommandPool s_pool = VK_NULL_HANDLE;
 static VkCommandBuffer s_cmd[FRAMES_IN_FLIGHT];
@@ -92,8 +87,165 @@ volatile unsigned nv2a_ext_pictures, nv2a_ext_presented;
 static bool present_external_now(void);
 static volatile int s_quality_set;
 
+static void external_show(VkImage image, uint32_t width, uint32_t height);
+
+/* Frame interpolation: the pictures shown (external_show), the longest gap between two in the window (us), and
+ * whether any was made between frames (set_external_at): the counter then counts what is shown. */
+static volatile unsigned s_shown;
+static volatile int64_t s_shown_us[8];   /* when each of the last 8 was shown, by s_shown & 7: written before the
+                                          * count moves (external_show, under s_show_mu), for the FPS counter */
+static volatile unsigned s_presents;   /* pictures the swapchain took (nv2a_present_count) */
+static volatile int64_t s_shown_gap_us;
+static volatile int s_interp_seen;
+
+/* Frame interpolation (the D3D renderer's NGB_INTERP): pictures held to be
+ * shown at set times (nv2a_present_set_external_at, in the order given) by
+ * the pacer thread. Every picture is shown under s_show_mu, the held ones
+ * taken under it too: a picture shown now, or a flush, shows the held ones
+ * first, so the order never changes; a NULL (the renderer going) drops them.
+ * Lock order: s_show_mu, then s_hold_mu. */
+#define HOLD_MAX 8
+static pthread_mutex_t s_show_mu = PTHREAD_MUTEX_INITIALIZER;
+static SDL_mutex *s_hold_mu;
+static SDL_cond *s_hold_cv;
+static struct { VkImage img; uint32_t w, h; int64_t at; } s_hold[HOLD_MAX];
+static int s_hold_n;
+static pthread_once_t s_hold_once = PTHREAD_ONCE_INIT;
+
+static int hold_pacer(void *unused);
+static void hold_init(void)
+{
+    s_hold_mu = SDL_CreateMutex();
+    s_hold_cv = SDL_CreateCond();
+}
+
+/* (s_show_mu held) the first held picture, if due by `by` (or drop: none shown) */
+static bool show_first_locked(int64_t by, bool drop)
+{
+    SDL_LockMutex(s_hold_mu);
+    if (!s_hold_n || s_hold[0].at > by) {
+        SDL_UnlockMutex(s_hold_mu);
+        return false;
+    }
+    VkImage img = s_hold[0].img;
+    uint32_t w = s_hold[0].w, h = s_hold[0].h;
+    memmove(&s_hold[0], &s_hold[1], sizeof s_hold[0] * (size_t)--s_hold_n);
+    SDL_UnlockMutex(s_hold_mu);
+    if (!drop)
+        external_show(img, w, h);
+    return true;
+}
+
+/* (s_show_mu held) all held pictures, now */
+static void show_held_locked(bool drop)
+{
+    while (show_first_locked(INT64_MAX, drop)) {
+    }
+}
+
+void nv2a_present_flush_held(void)
+{
+    pthread_once(&s_hold_once, hold_init);
+    pthread_mutex_lock(&s_show_mu);
+    show_held_locked(false);
+    pthread_mutex_unlock(&s_show_mu);
+}
+
+static int hold_pacer(void *unused)
+{
+    (void)unused;
+    SDL_LockMutex(s_hold_mu);
+    for (;;) {
+        if (!s_hold_n) {
+            SDL_CondWait(s_hold_cv, s_hold_mu);
+            continue;
+        }
+        int64_t left = s_hold[0].at - g_get_monotonic_time();
+        if (left > 1500) {   /* the last of it in short sleeps: the wait's own timer is in milliseconds */
+            SDL_CondWaitTimeout(s_hold_cv, s_hold_mu, (Uint32)(left / 1000 - 1));
+            continue;
+        }
+        SDL_UnlockMutex(s_hold_mu);
+        if (left > 0) {
+            SDL_Delay(0);
+        } else {
+            pthread_mutex_lock(&s_show_mu);
+            show_first_locked(g_get_monotonic_time(), false);   /* (none if a newer picture took it meanwhile) */
+            pthread_mutex_unlock(&s_show_mu);
+        }
+        SDL_LockMutex(s_hold_mu);
+    }
+    return 0;
+}
+
+static int s_refresh_hz;
+int nv2a_present_refresh_hz(void)
+{
+    return __atomic_load_n(&s_refresh_hz, __ATOMIC_RELAXED);
+}
+
+int64_t nv2a_present_now_us(void)
+{
+    return g_get_monotonic_time();
+}
+
+void nv2a_present_set_external_at(VkImage image, uint32_t width, uint32_t height, int64_t at_us)
+{
+    static bool pacer;   /* (under s_show_mu) started with the first held picture */
+    pthread_once(&s_hold_once, hold_init);
+    pthread_mutex_lock(&s_show_mu);
+    if (!pacer) {
+        pacer = true;
+        SDL_DetachThread(SDL_CreateThread(hold_pacer, "present-pacer", NULL));
+    }
+    for (;;) {   /* full: the first shown now */
+        SDL_LockMutex(s_hold_mu);
+        bool full = s_hold_n == HOLD_MAX;
+        SDL_UnlockMutex(s_hold_mu);
+        if (!full)
+            break;
+        show_first_locked(INT64_MAX, false);
+    }
+    __atomic_store_n(&s_interp_seen, 1, __ATOMIC_RELAXED);
+    SDL_LockMutex(s_hold_mu);
+    if (s_hold_n && at_us < s_hold[s_hold_n - 1].at)
+        at_us = s_hold[s_hold_n - 1].at;   /* (in order) */
+    s_hold[s_hold_n].img = image;
+    s_hold[s_hold_n].w = width;
+    s_hold[s_hold_n].h = height;
+    s_hold[s_hold_n].at = at_us;
+    s_hold_n++;
+    SDL_CondSignal(s_hold_cv);
+    SDL_UnlockMutex(s_hold_mu);
+    pthread_mutex_unlock(&s_show_mu);
+}
+
 void nv2a_present_set_external(VkImage image, uint32_t width, uint32_t height)
 {
+    pthread_once(&s_hold_once, hold_init);
+    pthread_mutex_lock(&s_show_mu);
+    show_held_locked(image == VK_NULL_HANDLE);
+    external_show(image, width, height);
+    pthread_mutex_unlock(&s_show_mu);
+}
+
+static void external_show(VkImage image, uint32_t width, uint32_t height)
+{
+    static int show_log = -1;   /* NV2A_SHOW_LOG=1: the time since the last picture shown, for each */
+    if (show_log < 0)
+        show_log = getenv("NV2A_SHOW_LOG") != NULL;
+    if (image) {
+        static int64_t last;   /* (under s_show_mu) */
+        int64_t t = g_get_monotonic_time();
+        if (show_log)
+            fprintf(stderr, "[SHOW] %+.2f ms\n", last ? (t - last) / 1000.0 : 0.0);
+        if (last && t - last > __atomic_load_n(&s_shown_gap_us, __ATOMIC_RELAXED))
+            __atomic_store_n(&s_shown_gap_us, t - last, __ATOMIC_RELAXED);
+        unsigned n = __atomic_load_n(&s_shown, __ATOMIC_RELAXED) + 1;
+        __atomic_store_n(&s_shown_us[n & 7], t, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_shown, n, __ATOMIC_RELEASE);
+        last = t;
+    }
     __atomic_store_n(&s_ext_set_us, g_get_monotonic_time(), __ATOMIC_RELAXED);
     __atomic_store_n(&s_ext_w, width, __ATOMIC_RELAXED);
     __atomic_store_n(&s_ext_h, height, __ATOMIC_RELAXED);
@@ -137,45 +289,66 @@ static VkImage picture_source(PGRAPHVkState *r, int *w, int *h, bool *ext)
  * averages 2x2 pixels: a box filter), until the last, ordinary blit has
  * less than 2:1 left to do. */
 #define MAX_HALVINGS 4
-static VkImage s_half[MAX_HALVINGS];
-static VmaAllocation s_half_mem[MAX_HALVINGS];
-static uint32_t s_half_w[MAX_HALVINGS], s_half_h[MAX_HALVINGS];
+/* (one more: the picture copied at its own size, for the area filter below when no halving is needed) */
+#define FULL_COPY MAX_HALVINGS
+static VkImage s_half[MAX_HALVINGS + 1];
+static VmaAllocation s_half_mem[MAX_HALVINGS + 1];
+static VkImageView s_half_view[MAX_HALVINGS + 1];
+static uint32_t s_half_w[MAX_HALVINGS + 1], s_half_h[MAX_HALVINGS + 1];
 
-static void halving_images(PGRAPHVkState *r, int n, uint32_t w, uint32_t h)
+static void level_image(PGRAPHVkState *r, int i, bool want, uint32_t hw, uint32_t hh);
+static void area_forget(int i);
+
+/* n halvings of a w x h picture, and the full-size copy if full */
+static void halving_images(PGRAPHVkState *r, int n, uint32_t w, uint32_t h, bool full)
 {
-    for (int i = 0; i < MAX_HALVINGS; i++) {
-        uint32_t hw = w >> (i + 1), hh = h >> (i + 1);
-        bool want = i < n;
-        if (s_half[i] && (!want || s_half_w[i] != hw || s_half_h[i] != hh)) {
-            nv2a_vk_queue_lock();
-            vkDeviceWaitIdle(r->device);
-            nv2a_vk_queue_unlock();
-            vmaDestroyImage(r->allocator, s_half[i], s_half_mem[i]);
+    for (int i = 0; i < MAX_HALVINGS; i++)
+        level_image(r, i, i < n, w >> (i + 1), h >> (i + 1));
+    level_image(r, FULL_COPY, full, w, h);
+}
+
+static void level_image(PGRAPHVkState *r, int i, bool want, uint32_t hw, uint32_t hh)
+{
+    if (s_half[i] && (!want || s_half_w[i] != hw || s_half_h[i] != hh)) {
+        nv2a_vk_queue_lock();
+        vkDeviceWaitIdle(r->device);
+        nv2a_vk_queue_unlock();
+        if (s_half_view[i])
+            vkDestroyImageView(r->device, s_half_view[i], NULL);
+        s_half_view[i] = VK_NULL_HANDLE;
+        area_forget(i);   /* (a new view may get the old one's handle: its set written again regardless) */
+        vmaDestroyImage(r->allocator, s_half[i], s_half_mem[i]);
+        s_half[i] = VK_NULL_HANDLE;
+    }
+    if (want && !s_half[i]) {
+        VkImageCreateInfo ci = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .extent = { hw, hh, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        VmaAllocationCreateInfo ai = { .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE };
+        if (vmaCreateImage(r->allocator, &ci, &ai, &s_half[i], &s_half_mem[i],
+                           NULL) != VK_SUCCESS) {
             s_half[i] = VK_NULL_HANDLE;
+            return;
         }
-        if (want && !s_half[i]) {
-            VkImageCreateInfo ci = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                .imageType = VK_IMAGE_TYPE_2D,
-                .format = VK_FORMAT_R8G8B8A8_UNORM,
-                .extent = { hw, hh, 1 },
-                .mipLevels = 1,
-                .arrayLayers = 1,
-                .samples = VK_SAMPLE_COUNT_1_BIT,
-                .tiling = VK_IMAGE_TILING_OPTIMAL,
-                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            };
-            VmaAllocationCreateInfo ai = { .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE };
-            if (vmaCreateImage(r->allocator, &ci, &ai, &s_half[i], &s_half_mem[i],
-                               NULL) != VK_SUCCESS) {
-                s_half[i] = VK_NULL_HANDLE;
-                return;
-            }
-            s_half_w[i] = hw;
-            s_half_h[i] = hh;
-        }
+        VkImageViewCreateInfo vi = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s_half[i],
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        };
+        if (vkCreateImageView(r->device, &vi, NULL, &s_half_view[i]) != VK_SUCCESS)
+            s_half_view[i] = VK_NULL_HANDLE;
+        s_half_w[i] = hw;
+        s_half_h[i] = hh;
     }
 }
 
@@ -203,9 +376,6 @@ static const struct { char c; uint8_t rows[7]; } s_glyphs[] = {
     { 'F', { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 } },
     { 'P', { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 } },
     { 'S', { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E } },
-    { 'C', { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E } },
-    { 'G', { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F } },
-    { 'U', { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E } },
     { 'm', { 0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11 } },
     { 's', { 0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E } },
     { 'a', { 0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F } },
@@ -220,69 +390,88 @@ static const uint8_t *glyph(char c)
     return NULL;
 }
 
-/* Frame statistics over half a second, refreshed as they complete. */
-static char s_fps_text[72] = "-- FPS";
+/* Frame statistics over about half a second, refreshed as they complete. A window runs from one flip to
+ * another, timed when the flips happened (not when a present saw them), so a steady 60 reads 60 and not 58
+ * or 62 from where the half second cut; where the pictures shown are counted (below), from one picture to
+ * another by when each was shown. Without flips it closes every 2 s, so a stall shows and goes on showing. */
+static char s_fps_text[48] = "-- FPS";
 static pthread_mutex_t s_fps_text_mu = PTHREAD_MUTEX_INITIALIZER;   /* (read on the title's thread too) */
-
-/* Per-frame host CPU and GPU times, from draw.c's pgraph_vk_finish and the
- * present path here; accumulated in nanoseconds over the process. */
-extern volatile unsigned long long nv2a_stat_cpu_ns, nv2a_stat_gpu_ns;
-
-static inline unsigned long long stat_now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
-}
 
 static void fps_track(void)
 {
     extern volatile unsigned nv2a_pcrtc_start_writes;
+    extern volatile uint64_t nv2a_pcrtc_start_ns[8];
     static unsigned last_flips;
-    static uint64_t last_flip_ns, window_ns;
-    static unsigned frames;
+    static uint64_t last_flip_ns, window_ns, window_pres_ns;
+    static unsigned frames, last_shown;
+    static int64_t last_shown_us;
+    static int stalled;   /* the last window closed without a flip: the next flip opens one */
     static double max_ms;
     static double jitter_sum;
     static unsigned jitter_n;
-    static unsigned long long last_cpu_ns, last_gpu_ns;
     unsigned flips = __atomic_load_n(&nv2a_pcrtc_start_writes, __ATOMIC_ACQUIRE);
     struct timespec ts;
     uint64_t now;
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
     now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-    if (!window_ns)
-        window_ns = now;
-    if (flips != last_flips) {
-        /* Every flip, not every present that carries one: a present is skipped when two flips land inside one
-         * refresh (the picture of the second replaces the first, nothing shows the first twice), and counting
-         * those presents read 55 fps on a title that did flip 60 times a second. */
-        unsigned d = flips - last_flips;
-        if (last_flip_ns) {
-            double ms = (now - last_flip_ns) / 1e6 / d;
+    const uint64_t pres = now;
+    bool flipped = flips != last_flips;
+    if (flipped) {
+        if (last_flip_ns) {   /* gaps as the screen got them */
+            double ms = (now - last_flip_ns) / 1e6;
             if (ms > max_ms)
                 max_ms = ms;
-            jitter_sum += fabs(ms - 1000.0 / 60.0) * d;
-            jitter_n += d;
+            jitter_sum += fabs(ms - 1000.0 / 60.0);
+            jitter_n++;
         }
-        frames += d;
-        last_flips = flips;
         last_flip_ns = now;
+        uint64_t flip_ns = __atomic_load_n(&nv2a_pcrtc_start_ns[flips & 7], __ATOMIC_RELAXED);
+        if (flip_ns && flip_ns <= now && flip_ns > window_ns)
+            now = flip_ns;   /* the window's edges are the flips themselves */
+        if (window_ns && !stalled)
+            frames += flips - last_flips;
+        else {
+            window_ns = now;   /* a window opens on a flip */
+            window_pres_ns = pres;
+            frames = 0;
+            stalled = 0;
+        }
+        last_flips = flips;
     }
-    if (now - window_ns >= 500000000u) {
+    if (window_ns && now > window_ns && now - window_ns >= (flipped ? 500000000u : 2000000000u)) {
         double secs = (now - window_ns) / 1e9;
         unsigned frames_logged = frames;
-        double fps = frames / secs;
-        unsigned long long cpu_ns = __atomic_load_n(&nv2a_stat_cpu_ns, __ATOMIC_RELAXED);
-        unsigned long long gpu_ns = __atomic_load_n(&nv2a_stat_gpu_ns, __ATOMIC_RELAXED);
-        double cpu_ms = frames_logged ? (double)(cpu_ns - last_cpu_ns) / 1e6 / frames_logged : 0.0;
-        double gpu_ms = frames_logged ? (double)(gpu_ns - last_gpu_ns) / 1e6 / frames_logged : 0.0;
-        last_cpu_ns = cpu_ns;
-        last_gpu_ns = gpu_ns;
+        unsigned shown = __atomic_load_n(&s_shown, __ATOMIC_ACQUIRE), pics = shown - last_shown;
+        int64_t shown_us = __atomic_load_n(&s_shown_us[shown & 7], __ATOMIC_RELAXED), from_us = last_shown_us;
+        last_shown = shown;
+        last_shown_us = shown_us;
+        int64_t gap = __atomic_exchange_n(&s_shown_gap_us, 0, __ATOMIC_RELAXED);
+        unsigned count = frames;
+        double worst = max_ms;
+        /* Interpolating, or the port's Direct3D renderer handing its pictures over: the pictures shown. Its
+         * pictures are presented as the title hands them over, often before their flip lands at the next tick,
+         * and counting flips at presents then took two as one (#288: 55 while the title made 60 and the screen
+         * got 60). */
+        const double game_fps = frames / secs;
+        const int interp = __atomic_exchange_n(&s_interp_seen, 0, __ATOMIC_RELAXED);
+        if (interp || pics) {
+            count = pics;
+            if (pics && from_us && shown_us > from_us)
+                secs = (shown_us - from_us) / 1e6;   /* that many pictures, from the last one counted to the newest */
+            else if (pres > window_pres_ns)
+                secs = (pres - window_pres_ns) / 1e9;
+            worst = gap / 1000.0;
+            frames_logged = pics;
+            jitter_n = 0;   /* (measured between presents, it would count two flips in one as a 33 ms frame) */
+        }
+        double fps = count / secs;
         pthread_mutex_lock(&s_fps_text_mu);
-        snprintf(s_fps_text, sizeof s_fps_text,
-                 "%.0f FPS  %.1f ms  CPU %.1f ms  GPU %.1f ms  max %.1f ms",
-                 fps, frames ? secs * 1000.0 / frames : 0.0, cpu_ms, gpu_ms, max_ms);
+        char own[16] = "";   /* interpolating: the game's own frames after the pictures shown, "165 FPS (60)" */
+        if (interp)
+            snprintf(own, sizeof own, " (%.0f)", game_fps);
+        snprintf(s_fps_text, sizeof s_fps_text, "%.0f FPS%s  %.1f ms  max %.1f",
+                 fps, own, count ? secs * 1000.0 / count : 0.0, worst);
         pthread_mutex_unlock(&s_fps_text_mu);
         /* NV2A_FPS_LOG=1: to stderr; NV2A_FPS_LOG=<path>: appended to that
          * file (where stderr is hard to reach, e.g. a Steam launch). */
@@ -296,13 +485,18 @@ static void fps_track(void)
                 if (!out)
                     out = stderr;
             }
-            fprintf(out, "[FPS] %s  (early %lu of %u, jitter %.2f ms)\n",
-                    s_fps_text, nv2a_early_presents - last_early,
-                    frames_logged, jitter_n ? jitter_sum / jitter_n : 0.0);
+            if (jitter_n)
+                fprintf(out, "[FPS] %s  (early %lu of %u, jitter %.2f ms)\n",
+                        s_fps_text, nv2a_early_presents - last_early, frames_logged, jitter_sum / jitter_n);
+            else
+                fprintf(out, "[FPS] %s  (early %lu of %u)\n",
+                        s_fps_text, nv2a_early_presents - last_early, frames_logged);
             fflush(out);
             last_early = nv2a_early_presents;
         }
         window_ns = now;
+        stalled = !flipped;   /* (after a stall the next window opens on the next flip) */
+        window_pres_ns = pres;
         frames = 0;
         max_ms = 0;
         jitter_sum = 0;
@@ -401,6 +595,14 @@ __attribute__((weak)) bool nv2a_layer_wanted(void)
     return false;
 }
 
+/* Where the picture just given differs from the one given before, as boxes (x0, y0, x1, y1); -1: anywhere */
+__attribute__((weak)) int nv2a_overlay_changed(int (*box)[4], int max)
+{
+    (void)box;
+    (void)max;
+    return -1;
+}
+
 __attribute__((weak)) bool nv2a_overlay_picture(uint32_t win_w, uint32_t win_h, uint32_t *px, size_t max,
                                                 uint32_t *ow, uint32_t *oh, unsigned *serial)
 {
@@ -408,7 +610,8 @@ __attribute__((weak)) bool nv2a_overlay_picture(uint32_t win_w, uint32_t win_h, 
     return false;
 }
 
-#define LAYER_MAX_PX (2048u * 1152u)
+/* (a title that draws it at the window's size: a 2400 x 1080 phone's whole, a 3200 x 1440 one's at three quarters) */
+#define LAYER_MAX_PX (2560u * 1440u)
 static struct {
     int state;                          /* 0 not tried, 1 ready, -1 not possible */
     VkBuffer buf[FRAMES_IN_FLIGHT];
@@ -629,6 +832,49 @@ static void barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from,
                     VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
                     VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage);
 
+/* An image index the driver handed back that the swapchain has (#362: a driver's crash in the first barrier on an
+ * image, NULL by every sign): not, the swapchain is made again and the frame dropped. */
+static bool swap_index_ok(PGRAPHVkState *r, unsigned f, uint32_t idx)
+{
+    if (idx < s_image_count && s_images[idx] != VK_NULL_HANDLE)
+        return true;
+    static int told;
+    if (told++ < 4)
+        fprintf(stderr, "nv2a: the driver gave image %u of a swapchain of %u: made again\n", idx, s_image_count);
+    /* the acquire's semaphore waited on and the fence signalled by an empty batch, as a frame's would be: the
+     * semaphore is used again two frames on, and the fence waited on */
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = 1, .pWaitSemaphores = &s_acquired[f], .pWaitDstStageMask = &stage,
+    };
+    vkResetFences(r->device, 1, &s_fence[f]);
+    nv2a_vk_queue_lock();
+    vkQueueSubmit(r->queue, 1, &si, s_fence[f]);
+    nv2a_vk_queue_unlock();
+    s_resized = true;
+    return false;
+}
+
+/* The swapchain image idx's view, to draw into (made again for a new swapchain) */
+static VkImageView swap_view(PGRAPHVkState *r, uint32_t idx)
+{
+    if (s_layer.views_of != s_swapchain) {
+        layer_drop_views(r);
+        for (uint32_t i = 0; i < s_image_count; i++) {
+            VkImageViewCreateInfo vi = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s_images[i],
+                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = s_format,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            if (vkCreateImageView(r->device, &vi, NULL, &s_layer.views[i]) != VK_SUCCESS)
+                s_layer.views[i] = VK_NULL_HANDLE;
+        }
+        s_layer.views_of = s_swapchain;
+    }
+    return s_layer.views[idx];
+}
+
 /* Over the swapchain image idx (in TRANSFER_DST, and left there) */
 static void layer_draw(PGRAPHVkState *r, VkCommandBuffer cmd, unsigned f, uint32_t idx)
 {
@@ -645,39 +891,50 @@ static void layer_draw(PGRAPHVkState *r, VkCommandBuffer cmd, unsigned f, uint32
         layer_image(r, w, h);
         return;
     }
-    if (!layer_image(r, w, h) || !layer_pipeline(r))
+    if (!layer_image(r, w, h) || !layer_pipeline(r)) {
+        if (serial != s_layer.serial)
+            s_layer.valid = false;   /* (a picture drawn and not sent: the next one whole) */
         return;
+    }
     if (!s_layer.valid || serial != s_layer.serial) {   /* new contents: in this frame's buffer now */
-        vmaFlushAllocation(r->allocator, s_layer.buf_mem[f], 0, VK_WHOLE_SIZE);
-        barrier(cmd, s_layer.img, s_layer.valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkBufferImageCopy c = {
-            .bufferRowLength = w,
-            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-            .imageExtent = { w, h, 1 },
-        };
-        vkCmdCopyBufferToImage(cmd, s_layer.buf[f], s_layer.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-        barrier(cmd, s_layer.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        /* (only where it differs from the picture in the image, when the title says where) */
+        enum { BOXES = 64 };
+        int box[BOXES][4], n = s_layer.valid ? nv2a_overlay_changed(box, BOXES) : -1;
+        VkBufferImageCopy c[BOXES];
+        if (n < 0 || n > BOXES) {
+            n = 1;
+            box[0][0] = box[0][1] = 0;
+            box[0][2] = (int)w;
+            box[0][3] = (int)h;
+        }
+        uint32_t nc = 0;
+        for (int i = 0; i < n; i++) {
+            int x0 = box[i][0] < 0 ? 0 : box[i][0], y0 = box[i][1] < 0 ? 0 : box[i][1];
+            int x1 = box[i][2] > (int)w ? (int)w : box[i][2], y1 = box[i][3] > (int)h ? (int)h : box[i][3];
+            if (x0 >= x1 || y0 >= y1)
+                continue;
+            c[nc++] = (VkBufferImageCopy){
+                .bufferOffset = 4 * ((VkDeviceSize)y0 * w + (VkDeviceSize)x0),
+                .bufferRowLength = w,
+                .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                .imageOffset = { x0, y0, 0 },
+                .imageExtent = { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0), 1 },
+            };
+        }
+        if (nc) {
+            vmaFlushAllocation(r->allocator, s_layer.buf_mem[f], 0, VK_WHOLE_SIZE);
+            barrier(cmd, s_layer.img, s_layer.valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdCopyBufferToImage(cmd, s_layer.buf[f], s_layer.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, nc, c);
+            barrier(cmd, s_layer.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
         s_layer.serial = serial;
         s_layer.valid = true;
     }
-    if (s_layer.views_of != s_swapchain) {
-        layer_drop_views(r);
-        for (uint32_t i = 0; i < s_image_count; i++) {
-            VkImageViewCreateInfo vi = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s_images[i],
-                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = s_format,
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-            };
-            if (vkCreateImageView(r->device, &vi, NULL, &s_layer.views[i]) != VK_SUCCESS)
-                s_layer.views[i] = VK_NULL_HANDLE;
-        }
-        s_layer.views_of = s_swapchain;
-    }
-    if (!s_layer.views[idx])
+    if (!swap_view(r, idx))
         return;
     barrier(cmd, s_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -705,10 +962,273 @@ static void layer_draw(PGRAPHVkState *r, VkCommandBuffer cmd, unsigned f, uint32
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 }
 
+/* ---- The last step down to the window, by area ----
+ *
+ * After the halvings less than 2:1 is left, and a bilinear blit at, say,
+ * 1.8:1 reads 2x2 pixels around each window pixel's centre: of the 1.8 picture
+ * pixels a window pixel covers, some count fully, some partly, some not at all,
+ * and which depends on where the pixel falls, so fine detail shimmers as the
+ * camera moves. Here each window pixel is the average of the picture pixels
+ * under it, each weighted by how much of it is covered. Upscaling keeps the
+ * blit. NV2A_AREA_DOWNSCALE=0 turns it off. */
+static struct {
+    int state;                 /* 0 not tried, 1 ready, -1 unavailable */
+    VkSampler sampler;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkDescriptorPool pool;
+    VkDescriptorSet set[MAX_HALVINGS + 1];   /* one per level image */
+    VkImageView bound[MAX_HALVINGS + 1];     /* the view each set holds */
+    VkPipeline pipe;
+    VkFormat pipe_format, failed_format;   /* (failed_format: VK_FORMAT_UNDEFINED, 0, when none failed) */
+} s_area;
+
+/* Level image i is going: its set is written again for whatever view comes next */
+static void area_forget(int i)
+{
+    s_area.bound[i] = VK_NULL_HANDLE;
+}
+
+static bool area_init(PGRAPHVkState *r)
+{
+    if (s_area.state)
+        return s_area.state > 0;
+    s_area.state = -1;
+    const char *e = getenv("NV2A_AREA_DOWNSCALE");
+    if (e && *e == '0')
+        return false;
+    nv2a_vk_shared sh;
+    if (nv2a_vk_share(&sh) != 1 || !sh.features13 || !vkCmdBeginRendering)
+        return false;
+    VkSamplerCreateInfo sci = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    };
+    VkDescriptorSetLayoutBinding b = {
+        .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    VkDescriptorSetLayoutCreateInfo dli = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b,
+    };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_HALVINGS + 1 };
+    VkDescriptorPoolCreateInfo pci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = MAX_HALVINGS + 1,
+        .poolSizeCount = 1, .pPoolSizes = &ps,
+    };
+    VkPushConstantRange pc = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8 * sizeof(float) };
+    if (vkCreateSampler(r->device, &sci, NULL, &s_area.sampler) != VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(r->device, &dli, NULL, &s_area.dsl) != VK_SUCCESS ||
+        vkCreateDescriptorPool(r->device, &pci, NULL, &s_area.pool) != VK_SUCCESS)
+        return false;
+    VkPipelineLayoutCreateInfo pli = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &s_area.dsl,
+        .pushConstantRangeCount = 1, .pPushConstantRanges = &pc,
+    };
+    if (vkCreatePipelineLayout(r->device, &pli, NULL, &s_area.layout) != VK_SUCCESS)
+        return false;
+    for (int i = 0; i <= MAX_HALVINGS; i++) {
+        VkDescriptorSetAllocateInfo dai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = s_area.pool,
+            .descriptorSetCount = 1, .pSetLayouts = &s_area.dsl,
+        };
+        if (vkAllocateDescriptorSets(r->device, &dai, &s_area.set[i]) != VK_SUCCESS)
+            return false;
+    }
+    s_area.state = 1;
+    return true;
+}
+
+static bool area_pipeline(PGRAPHVkState *r)
+{
+    if (s_area.pipe && s_area.pipe_format == s_format)
+        return true;
+    if (s_area.failed_format == s_format)   /* (failed for this format: the blit, not a compile every frame) */
+        return false;
+    s_area.failed_format = s_format;
+    if (s_area.pipe)
+        vkDestroyPipeline(r->device, s_area.pipe, NULL);
+    s_area.pipe = VK_NULL_HANDLE;
+    ShaderModuleInfo *vs = pgraph_vk_create_shader_module_from_glsl(r, VK_SHADER_STAGE_VERTEX_BIT,
+        "#version 450\n"
+        "void main() { vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+        "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n");
+    /* a: the picture's size, the rectangle's corner in the window; b: the rectangle's size, bottom up (1) */
+    ShaderModuleInfo *fs = pgraph_vk_create_shader_module_from_glsl(r, VK_SHADER_STAGE_FRAGMENT_BIT,
+        "#version 450\n"
+        "layout(set = 0, binding = 0) uniform sampler2D tex;\n"
+        "layout(push_constant) uniform P { vec4 a; vec4 b; } p;\n"
+        "layout(location = 0) out vec4 color;\n"
+        "void main() {\n"
+        "  vec2 size = p.a.xy, k = size / p.b.xy, o = gl_FragCoord.xy - p.a.zw;\n"
+        "  vec2 lo = (o - 0.5) * k, hi = (o + 0.5) * k;\n"   /* the window pixel's span in picture pixels */
+        "  ivec2 first = ivec2(floor(lo)), n = ivec2(ceil(hi)) - first, last = ivec2(size) - 1;\n"
+        "  vec4 sum = vec4(0.0); float total = 0.0;\n"
+        "  for (int y = 0; y < 8 && y < n.y; y++) {\n"
+        "    float py = float(first.y + y), wy = min(hi.y, py + 1.0) - max(lo.y, py);\n"
+        "    int ty = clamp(p.b.z > 0.5 ? last.y - (first.y + y) : first.y + y, 0, last.y);\n"
+        "    for (int x = 0; x < 8 && x < n.x; x++) {\n"
+        "      float px = float(first.x + x), w = wy * (min(hi.x, px + 1.0) - max(lo.x, px));\n"
+        "      sum += w * texelFetch(tex, ivec2(clamp(first.x + x, 0, last.x), ty), 0);\n"
+        "      total += w;\n"
+        "    }\n"
+        "  }\n"
+        "  color = sum / max(total, 1e-6);\n"
+        "}\n");
+    if (!vs || !fs) {
+        if (vs)
+            pgraph_vk_destroy_shader_module(r, vs);
+        if (fs)
+            pgraph_vk_destroy_shader_module(r, fs);
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo st[2] = {
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
+          .module = vs->module, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+          .module = fs->module, .pName = "main" },
+    };
+    VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineColorBlendAttachmentState ba = { .colorWriteMask = 0xF };
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba,
+    };
+    VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn,
+    };
+    VkPipelineRenderingCreateInfo rinfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = 1, .pColorAttachmentFormats = &s_format,
+    };
+    VkGraphicsPipelineCreateInfo gi = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rinfo,
+        .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb,
+        .pDynamicState = &ds, .layout = s_area.layout,
+    };
+    VkResult res = vkCreateGraphicsPipelines(r->device, VK_NULL_HANDLE, 1, &gi, NULL, &s_area.pipe);
+    pgraph_vk_destroy_shader_module(r, vs);
+    pgraph_vk_destroy_shader_module(r, fs);
+    if (res != VK_SUCCESS) {
+        s_area.pipe = VK_NULL_HANDLE;
+        return false;
+    }
+    s_area.pipe_format = s_format;
+    s_area.failed_format = VK_FORMAT_UNDEFINED;
+    return true;
+}
+
+static void area_destroy(PGRAPHVkState *r)
+{
+    if (s_area.pipe)
+        vkDestroyPipeline(r->device, s_area.pipe, NULL);
+    if (s_area.layout)
+        vkDestroyPipelineLayout(r->device, s_area.layout, NULL);
+    if (s_area.pool)
+        vkDestroyDescriptorPool(r->device, s_area.pool, NULL);   /* (its sets with it) */
+    if (s_area.dsl)
+        vkDestroyDescriptorSetLayout(r->device, s_area.dsl, NULL);
+    if (s_area.sampler)
+        vkDestroySampler(r->device, s_area.sampler, NULL);
+    memset(&s_area, 0, sizeof s_area);
+}
+
+/* Whether the area filter can draw this frame (before any level image is made for it) */
+static bool area_ready(PGRAPHVkState *r)
+{
+    return s_swapchain_color && area_init(r) && area_pipeline(r);
+}
+
+/* Level image lv (in TRANSFER_SRC, cw x ch, bottom up if flip) into the rectangle x0, y0, dw x dh of the
+ * swapchain image idx (in TRANSFER_DST, and left there). False: nothing drawn, blit instead. */
+static bool area_draw(PGRAPHVkState *r, VkCommandBuffer cmd, uint32_t idx, int lv, uint32_t cw, uint32_t ch,
+                      bool flip, int32_t x0, int32_t y0, int32_t dw, int32_t dh)
+{
+    VkImageView dst = swap_view(r, idx);
+    if (!dst || !s_half_view[lv])
+        return false;
+    if (s_area.bound[lv] != s_half_view[lv]) {   /* (a new image: made after the device went idle) */
+        VkDescriptorImageInfo ii = { s_area.sampler, s_half_view[lv], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet w = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s_area.set[lv], .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii,
+        };
+        vkUpdateDescriptorSets(r->device, 1, &w, 0, NULL);
+        s_area.bound[lv] = s_half_view[lv];
+    }
+    barrier(cmd, s_half[lv], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(cmd, s_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkRenderingAttachmentInfo ca = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingInfo ri = {   /* (only the picture's rectangle: a tiled GPU loads and stores no more) */
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = { { x0, y0 }, { (uint32_t)dw, (uint32_t)dh } },
+        .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca,
+    };
+    vkCmdBeginRendering(cmd, &ri);
+    VkViewport v = { (float)x0, (float)y0, (float)dw, (float)dh, 0, 1 };
+    VkRect2D sc = { { x0, y0 }, { (uint32_t)dw, (uint32_t)dh } };
+    vkCmdSetViewport(cmd, 0, 1, &v);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_area.pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_area.layout, 0, 1, &s_area.set[lv], 0, NULL);
+    float pc[8] = { (float)cw, (float)ch, (float)x0, (float)y0, (float)dw, (float)dh, flip ? 1.0f : 0.0f, 0 };
+    vkCmdPushConstants(cmd, s_area.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    {
+        static uint32_t said_w, said_h;
+        if (said_w != cw || said_h != ch) {
+            fprintf(stderr, "[PRESENT] %ux%u to %dx%d by area\n", cw, ch, dw, dh);
+            said_w = cw, said_h = ch;
+        }
+    }
+    barrier(cmd, s_images[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    /* back for the next frame's write into it (a transfer, which then waits for this read) */
+    barrier(cmd, s_half[lv], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    return true;
+}
+
 /* ---- Window (host main thread) ---- */
 
 /* Display modes: 0 a window, 1 fullscreen (the desktop's), 2 borderless
- * (no frame, over the whole display). */
+ * (no frame, over the whole display). On Wayland borderless is the desktop's fullscreen (#197): a window there,
+ * frame or not, stays under the taskbar and goes where the desktop puts it. */
+static int s_bl_fs;   /* the window's fullscreen stands for borderless (Wayland) */
+static bool borderless_is_fs(void)
+{
+    const char *d = SDL_GetCurrentVideoDriver();
+    return d && strcmp(d, "wayland") == 0;
+}
+
 static void borderless_apply(SDL_Window *w)
 {
     SDL_Rect r;
@@ -718,6 +1238,215 @@ static void borderless_apply(SDL_Window *w)
     SDL_SetWindowBordered(w, SDL_FALSE);
     SDL_SetWindowPosition(w, r.x, r.y);
     SDL_SetWindowSize(w, r.w, r.h);
+}
+
+/* Window, F11 out of fullscreen: the menus' mode to go back to (0 a window, 2 borderless). */
+static int s_win_base;
+/* F11 out of fullscreen to a window: its size (the menus' last, or the window's as it went fullscreen). A window
+ * manager may not give the old size back: KWin, for one as wide as the display. */
+static int s_keep_w, s_keep_h;
+
+/* A framed window w x h (its inside; 0: as it is now), fitted into the display's usable area -- the
+ * taskbar and panels left out -- with its frame (#282): a size bigger than that is made smaller, its shape
+ * kept. Centered there when asked, or when made smaller. */
+static void window_fit(SDL_Window *win, int w, int h, bool center)
+{
+    SDL_Rect r;
+    int d = SDL_GetWindowDisplayIndex(win), top = 0, left = 0, bottom = 0, right = 0;
+    bool as_is = w <= 0 || h <= 0;   /* (just out of fullscreen on Wayland, the size can still be the old one) */
+    if (as_is)
+        SDL_GetWindowSize(win, &w, &h);
+    if (w <= 0 || h <= 0)
+        return;
+    if (SDL_GetDisplayUsableBounds(d < 0 ? 0 : d, &r) != 0) {
+        if (!as_is)
+            SDL_SetWindowSize(win, w, h);
+        if (center)
+            SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        return;
+    }
+    if (SDL_GetWindowBordersSize(win, &top, &left, &bottom, &right) != 0)
+        top = left = bottom = right = 0;
+    int mw = r.w - left - right, mh = r.h - top - bottom;
+    if (mw > 0 && mh > 0 && (w > mw || h > mh)) {
+        double k = (double)mw / w < (double)mh / h ? (double)mw / w : (double)mh / h;
+        int fw = (int)(w * k), fh = (int)(h * k);
+        fprintf(stderr, "nv2a: a %dx%d window is bigger than the display has room for (%dx%d): %dx%d\n",
+                w, h, mw, mh, fw, fh);
+        w = fw, h = fh, center = true;
+    } else if (as_is) {
+        return;              /* it fits: left as it is */
+    }
+    SDL_SetWindowSize(win, w, h);
+    if (center)   /* (SDL places the window's inside; the frame goes around it) */
+        SDL_SetWindowPosition(win, r.x + left + (mw - w) / 2, r.y + top + (mh - h) / 2);
+}
+
+/* ---- The player's mouse motions (#281) ----
+ * SDL reports a motion whenever the pointer's place in the window changes, so also when the window
+ * moves, changes size or mode under a pointer at rest, comes to the front or gets the pointer back, or
+ * when the relative mode ends. Taken for the player's, such a motion moved a menu's cursor to the row
+ * under the pointer (the next Left/Right changed that row) and made the mouse the device in use. They
+ * are dropped here, ahead of every event watcher and the queue: a motion is the player's when the
+ * window is as it was at the last one, nothing brought it or the pointer in since, and it moved.
+ * (A real move that comes first after such a change is dropped too; the next one is taken.) */
+typedef struct {
+    int x, y, w, h, dw, dh, hz;
+    Uint32 flags;
+} mouse_geom;
+static mouse_geom s_mouse_geom;
+static int s_mouse_seen, s_mouse_fresh;
+
+static void mouse_geom_of(Uint32 id, mouse_geom *g)
+{
+    SDL_Window *w = SDL_GetWindowFromID(id);
+    SDL_DisplayMode m;
+    memset(g, 0, sizeof *g);
+    if (!w)
+        return;
+    SDL_GetWindowPosition(w, &g->x, &g->y);
+    SDL_GetWindowSize(w, &g->w, &g->h);
+    g->flags = SDL_GetWindowFlags(w) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP |
+                                        SDL_WINDOW_BORDERLESS | SDL_WINDOW_MAXIMIZED |
+                                        SDL_WINDOW_MINIMIZED);
+    int d = SDL_GetWindowDisplayIndex(w);
+    if (d >= 0 && SDL_GetCurrentDisplayMode(d, &m) == 0)
+        g->dw = m.w, g->dh = m.h, g->hz = m.refresh_rate;
+}
+
+static int SDLCALL mouse_filter(void *unused, SDL_Event *ev)
+{
+    (void)unused;
+    if (ev->type == SDL_WINDOWEVENT) {
+        switch (ev->window.event) {
+        case SDL_WINDOWEVENT_ENTER: case SDL_WINDOWEVENT_FOCUS_GAINED:
+        case SDL_WINDOWEVENT_SHOWN: case SDL_WINDOWEVENT_RESTORED:
+        case SDL_WINDOWEVENT_MAXIMIZED:
+            s_mouse_fresh = 1;
+            break;
+        default:
+            break;
+        }
+        return 1;
+    }
+    if (ev->type != SDL_MOUSEMOTION || ev->motion.which == SDL_TOUCH_MOUSEID ||
+        ev->motion.which == NV2A_MOUSEID_SCRIPTED)
+        return 1;
+    if (SDL_GetRelativeMouseMode()) {   /* the camera's: all of them; the first one after is not */
+        s_mouse_fresh = 1;
+        return 1;
+    }
+    mouse_geom g;
+    mouse_geom_of(ev->motion.windowID, &g);
+    int player = s_mouse_seen && !s_mouse_fresh && !memcmp(&g, &s_mouse_geom, sizeof g) &&
+                 (ev->motion.xrel || ev->motion.yrel);
+    s_mouse_geom = g;
+    s_mouse_seen = 1;
+    s_mouse_fresh = 0;
+    if (!player) {
+        static int log = -1;
+        if (log < 0)
+            log = getenv("NGB_MOUSE_LOG") != NULL;
+        if (log)
+            fprintf(stderr, "[MOUSE] motion %d,%d rel %d,%d not the player's (window %d,%d %dx%d)\n",
+                    ev->motion.x, ev->motion.y, ev->motion.xrel, ev->motion.yrel, g.x, g.y, g.w, g.h);
+    }
+    return player;
+}
+
+void nv2a_mouse_filter_install(void)
+{
+    s_mouse_seen = 0;
+    SDL_SetEventFilter(mouse_filter, NULL);
+}
+
+/* The monitor the window goes to (#197): 0 where the desktop puts it, n the n-th display. On Wayland only a full
+ * screen window can be sent to one (the desktop places the others; borderless is fullscreen there). */
+static int s_monitor, s_mon_req;
+/* The displays' names, read on the window's thread (SDL's own), kept for the menus on others */
+#define NV2A_MAX_DISPLAYS 8
+static char s_disp_name[NV2A_MAX_DISPLAYS][64];
+static int s_disp_n;
+static pthread_mutex_t s_disp_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void displays_read(void)
+{
+    int n = SDL_GetNumVideoDisplays();
+    n = n < 0 ? 0 : n > NV2A_MAX_DISPLAYS ? NV2A_MAX_DISPLAYS : n;
+    pthread_mutex_lock(&s_disp_mu);
+    for (int i = 0; i < n; i++) {
+        const char *name = SDL_GetDisplayName(i);
+        snprintf(s_disp_name[i], sizeof s_disp_name[i], "%s", name && *name ? name : "Display");
+    }
+    s_disp_n = n;
+    pthread_mutex_unlock(&s_disp_mu);
+}
+
+int nv2a_display_count(void)
+{
+    return __atomic_load_n(&s_disp_n, __ATOMIC_ACQUIRE);
+}
+
+void nv2a_display_name(int i, char *out, size_t n)
+{
+    pthread_mutex_lock(&s_disp_mu);
+    snprintf(out, n, "%s", i >= 0 && i < s_disp_n ? s_disp_name[i] : "");
+    pthread_mutex_unlock(&s_disp_mu);
+}
+
+/* A display's name for a menu row (#197), the maker said once ("Dell Inc. DELL G2724D": "DELL G2724D") and without
+ * company words ("Samsung Electric Company Odyssey G9": "Samsung Odyssey G9"). The menus cut what is too wide. */
+void nv2a_display_short_name(int i, char *out, size_t n)
+{
+    static const char *const filler[] = { "inc", "inc.", "co", "co.", "corp", "corp.", "corporation", "company", "ltd",
+                                          "ltd.", "electronics", "electric", "technologies", "technology", "display",
+                                          "displays", "international", "group", "limited", "consumer", NULL };
+    char full[64], buf[64];
+    nv2a_display_name(i, full, sizeof full);
+    const char *p = full;
+    size_t w = strcspn(full, " ");                       /* the first word, again later as a word of its own */
+    if (w > 0 && full[w])
+        for (const char *q = strchr(full + w, ' '); q; q = strchr(q + 1, ' '))
+            if (strncasecmp(q + 1, full, w) == 0 && (q[1 + w] == ' ' || q[1 + w] == 0)) {
+                p = q + 1;
+                break;
+            }
+    if (p == full) {
+        /* the words kept: all but the company words */
+        buf[0] = 0;
+        int words = 0;
+        for (const char *t = full; *t;) {                /* (by hand: strtok's state is shared) */
+            while (*t == ' ')
+                t++;
+            size_t len = strcspn(t, " ");
+            if (!len)
+                break;
+            int skip = 0;
+            for (int f = 0; filler[f] && !skip; f++)
+                skip = strlen(filler[f]) == len && strncasecmp(t, filler[f], len) == 0;
+            if (!skip && strlen(buf) + len + 2 < sizeof buf) {
+                if (words++)
+                    strcat(buf, " ");
+                strncat(buf, t, len);
+            }
+            t += len;
+        }
+        p = words ? buf : full;                          /* (a name of company words only: as it is) */
+    }
+    snprintf(out, n, "%s", p);
+}
+
+/* the display index for s_monitor, or -1: the desktop's choice, or one not there now */
+static int monitor_display(void)
+{
+    int m = __atomic_load_n(&s_monitor, __ATOMIC_ACQUIRE);
+    return m > 0 && m <= SDL_GetNumVideoDisplays() ? m - 1 : -1;
+}
+
+void nv2a_window_set_monitor(int monitor)   /* any thread; before nv2a_window_create, where it opens */
+{
+    __atomic_store_n(&s_monitor, monitor < 0 ? 0 : monitor, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_mon_req, 1, __ATOMIC_RELEASE);
 }
 
 int nv2a_window_create(const char *title, int width, int height,
@@ -741,8 +1470,23 @@ int nv2a_window_create(const char *title, int width, int height,
         fprintf(stderr, "nv2a: SDL video: %s\n", SDL_GetError());
         return -1;
     }
-    s_window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED,
-                                SDL_WINDOWPOS_CENTERED, width, height,
+    nv2a_mouse_filter_install();   /* (before the window: setting it empties the event queue) */
+    displays_read();
+    __atomic_store_n(&s_mon_req, 0, __ATOMIC_RELEASE);   /* (the monitor asked for before: placed at creation) */
+    const int mon = monitor_display();
+    if (mon >= 0)
+        fprintf(stderr, "nv2a: on display %d of %d (%s)\n", mon + 1, SDL_GetNumVideoDisplays(), SDL_GetDisplayName(mon));
+    if (fullscreen == 0) {   /* made at a size that fits already: a window window managers find too big gets maximized */
+        SDL_Rect r;
+        if (SDL_GetDisplayUsableBounds(mon < 0 ? 0 : mon, &r) == 0 && r.w > 0 && r.h > 0 && (width > r.w || height > r.h)) {
+            double k = (double)r.w / width < (double)r.h / height ? (double)r.w / width : (double)r.h / height;
+            width = (int)(width * k), height = (int)(height * k);
+        }
+    }
+    if (fullscreen == 2 && borderless_is_fs())
+        fullscreen = 1, __atomic_store_n(&s_bl_fs, 1, __ATOMIC_RELEASE);
+    const int at = mon < 0 ? (int)SDL_WINDOWPOS_CENTERED : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(mon);
+    s_window = SDL_CreateWindow(title, at, at, width, height,
                                 (getenv("NGB_TEST_HIDDEN") ? SDL_WINDOW_HIDDEN : 0) |
                                 SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
                                 SDL_WINDOW_ALLOW_HIGHDPI |
@@ -753,8 +1497,21 @@ int nv2a_window_create(const char *title, int width, int height,
         return -1;
     }
     fprintf(stderr, "nv2a: window on %s\n", SDL_GetCurrentVideoDriver());
+    /* No typing in the game: SDL starts with text input on, which on Windows
+     * gives the window an input method. A keyboard layout with one (Japanese,
+     * Chinese, Korean) could open its candidate box over the game, or hang
+     * the window as "Not responding" when the input method stalled. */
+    SDL_StopTextInput();
+    nv2a_window_made(s_window);   /* (the host's icon on it) */
+    s_win_base = fullscreen == 2 ? 2 : 0;   /* (Wayland's borderless: F11 out of it to a window) */
+    s_keep_w = width, s_keep_h = height;   /* (fitted above) */
     if (fullscreen == 2)
         borderless_apply(s_window);
+    else if (fullscreen == 0) {
+        if (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MAXIMIZED)
+            SDL_RestoreWindow(s_window);
+        window_fit(s_window, width, height, true);   /* now with its frame */
+    }
     if (aspect > 0)
         s_aspect = aspect;
     else if (aspect < 0)
@@ -773,10 +1530,20 @@ int nv2a_window_mode(int *width, int *height)
         return -1;
     Uint32 flags = SDL_GetWindowFlags(s_window);
     if (flags & SDL_WINDOW_FULLSCREEN)
-        return 1;
+        return __atomic_load_n(&s_bl_fs, __ATOMIC_ACQUIRE) ? 2 : 1;
     if (flags & SDL_WINDOW_BORDERLESS)
         return 2;
     SDL_GetWindowSize(s_window, width, height);
+    return 0;
+}
+
+int nv2a_window_extent(int *width, int *height)
+{
+    int w = (int)s_extent.width, h = (int)s_extent.height;
+    if (w <= 0 || h <= 0)
+        return -1;
+    *width = w;
+    *height = h;
     return 0;
 }
 
@@ -841,6 +1608,102 @@ __attribute__((weak)) void nv2a_window_tick(void) {}
 
 __attribute__((weak)) void xbox_InputHotplugPoll(void) {}
 
+/* Around a display-mode change, on the window's thread (s_switching above). */
+static void mode_switch_begin(void)
+{
+    __atomic_store_n(&s_switching, 1, __ATOMIC_SEQ_CST);
+    int i = 0;
+    for (; i < 200 && __atomic_load_n(&s_in_present, __ATOMIC_SEQ_CST); i++)
+        SDL_Delay(1);
+    if (i == 200)
+        fprintf(stderr, "nv2a: display mode change with a present still under way after 200 ms\n");
+    SDL_Delay(20);   /* (what is queued reaches the display) */
+}
+
+static void mode_switch_end(void)
+{
+    __atomic_store_n(&s_fifo_until, g_get_monotonic_time() + 1000000, __ATOMIC_RELEASE);
+    s_resized = true;
+    __atomic_store_n(&s_switching, 0, __ATOMIC_SEQ_CST);
+}
+
+/* Every display mode change, on the window's thread: mode 0 a window w x h (0: its size now), 1
+ * fullscreen, 2 borderless. A window the player maximized (a double click on its title, Win+Up) is
+ * made normal first: left maximized, a window asked for stayed the display's size (#282). */
+static void window_apply(int mode, int w, int h)
+{
+    const bool bl_fs = mode == 2 && borderless_is_fs();
+    __atomic_store_n(&s_bl_fs, bl_fs, __ATOMIC_RELEASE);
+    if (bl_fs)
+        mode = 1;   /* (and s_win_base left as it is: F11 goes from it to a window, below) */
+    Uint32 was = SDL_GetWindowFlags(s_window);
+    bool fs = was & SDL_WINDOW_FULLSCREEN;
+    mode_switch_begin();
+    if (mode == 1 && !fs && !(was & (SDL_WINDOW_BORDERLESS | SDL_WINDOW_MAXIMIZED)))
+        SDL_GetWindowSize(s_window, &s_keep_w, &s_keep_h);
+    if (mode != 1 && fs)
+        SDL_SetWindowFullscreen(s_window, 0);
+    if (mode == 0 && fs && (w <= 0 || h <= 0) && s_keep_w > 0 && s_keep_h > 0)
+        w = s_keep_w, h = s_keep_h;
+    if (mode != 1 && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MAXIMIZED))
+        SDL_RestoreWindow(s_window);
+    if (mode != 2)
+        SDL_SetWindowBordered(s_window, SDL_TRUE);
+    if (mode == 0)
+    {
+        window_fit(s_window, w, h, w > 0 && h > 0 && !fs);
+        if (w > 0 && h > 0)   /* (just set: SDL has it; as it was, it can be the fullscreen size still on Wayland) */
+            SDL_GetWindowSize(s_window, &s_keep_w, &s_keep_h);
+    }
+    else if (mode == 2)
+        borderless_apply(s_window);
+    else if (!fs) {
+        /* to the chosen monitor first: a window going full screen takes the display it is on (#197) */
+        const int d = monitor_display();
+        if (d >= 0 && d != SDL_GetWindowDisplayIndex(s_window))
+            SDL_SetWindowPosition(s_window, SDL_WINDOWPOS_CENTERED_DISPLAY(d), SDL_WINDOWPOS_CENTERED_DISPLAY(d));
+        SDL_SetWindowFullscreen(s_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    }
+    if (mode != 1)
+        s_win_base = mode;
+    mode_switch_end();
+}
+
+/* The window to the chosen monitor, in the mode it is in (on the window's thread). Fullscreen leaves it, moves, and
+ * goes back: the display a fullscreen window takes is the one it is on. */
+static void monitor_apply(void)
+{
+    const int d = monitor_display();
+    if (d < 0 || d == SDL_GetWindowDisplayIndex(s_window))
+        return;
+    Uint32 was = SDL_GetWindowFlags(s_window);
+    const bool fs = was & SDL_WINDOW_FULLSCREEN;
+    fprintf(stderr, "nv2a: to display %d (%s)\n", d + 1, SDL_GetDisplayName(d));
+    mode_switch_begin();
+    if (fs)
+        SDL_SetWindowFullscreen(s_window, 0);
+    if (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MAXIMIZED)
+        SDL_RestoreWindow(s_window);
+    SDL_SetWindowPosition(s_window, SDL_WINDOWPOS_CENTERED_DISPLAY(d), SDL_WINDOWPOS_CENTERED_DISPLAY(d));
+    if (fs)
+        SDL_SetWindowFullscreen(s_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    else if (was & SDL_WINDOW_BORDERLESS)
+        borderless_apply(s_window);
+    else
+        window_fit(s_window, 0, 0, false);   /* (a window bigger than that display has room for, made smaller) */
+    mode_switch_end();
+}
+
+__attribute__((weak)) void nv2a_window_mode_changed(int mode)
+{
+    (void)mode;
+}
+
+__attribute__((weak)) void nv2a_window_made(void *sdl_window)
+{
+    (void)sdl_window;
+}
+
 bool nv2a_window_pump(void)
 {
 #ifdef __APPLE__
@@ -856,30 +1719,44 @@ bool nv2a_window_pump(void)
 #endif
     xbox_InputHotplugPoll();   /* pads connected or gone in the last pump (xboxrecomp input) */
     nv2a_window_tick();
+    {   /* the display's refresh rate, now and then (nv2a_present_refresh_hz: other threads) */
+        static int64_t next;
+        int64_t now = g_get_monotonic_time();
+        if (s_window && now >= next) {
+            SDL_DisplayMode m;
+            int d = SDL_GetWindowDisplayIndex(s_window);
+            if (SDL_GetCurrentDisplayMode(d < 0 ? 0 : d, &m) == 0)
+                __atomic_store_n(&s_refresh_hz, m.refresh_rate, __ATOMIC_RELAXED);
+            next = now + 1000000;
+        }
+    }
     SDL_Event ev;
 
-    if (__atomic_exchange_n(&s_win_req, 0, __ATOMIC_ACQ_REL)) {
-        bool fs = SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN;
-        if (s_win_fs != 1 && fs)
-            SDL_SetWindowFullscreen(s_window, 0);
-        if (s_win_fs != 2)
-            SDL_SetWindowBordered(s_window, SDL_TRUE);
-        if (s_win_fs == 0 && s_win_w > 0 && s_win_h > 0) {
-            SDL_SetWindowSize(s_window, s_win_w, s_win_h);
-            SDL_SetWindowPosition(s_window, SDL_WINDOWPOS_CENTERED,
-                                  SDL_WINDOWPOS_CENTERED);
+    if (__atomic_exchange_n(&s_win_req, 0, __ATOMIC_ACQ_REL))
+        window_apply(s_win_fs, s_win_w, s_win_h);
+    if (__atomic_exchange_n(&s_mon_req, 0, __ATOMIC_ACQ_REL))
+        monitor_apply();
+    {   /* the display the window is on and whether full screen, in the log when it changes (#197: what the desktop
+         * did with it) */
+        static int on = -2, fs_on = -1;
+        int d = s_window ? SDL_GetWindowDisplayIndex(s_window) : -1;
+        int fs = s_window && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
+        if ((d != on || fs != fs_on) && d >= 0) {
+            int w = 0, h = 0;
+            on = d, fs_on = fs;
+            SDL_GetWindowSize(s_window, &w, &h);
+            fprintf(stderr, "nv2a: window on display %d of %d (%s), %s %dx%d\n", d + 1, SDL_GetNumVideoDisplays(),
+                    SDL_GetDisplayName(d), fs ? "full screen" : "a window", w, h);
         }
-        if (s_win_fs == 2)
-            borderless_apply(s_window);
-        if (s_win_fs == 1 && !fs)
-            SDL_SetWindowFullscreen(s_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
-        s_resized = true;
     }
 
     while (SDL_PollEvent(&ev)) {
         switch (ev.type) {
         case SDL_QUIT:
             return false;
+        case SDL_DISPLAYEVENT:   /* a display plugged in or taken away: the menus' list (#197) */
+            displays_read();
+            break;
         case SDL_WINDOWEVENT:
             if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
                 s_resized = true;
@@ -892,11 +1769,12 @@ bool nv2a_window_pump(void)
             if (ev.key.keysym.sym == SDLK_F11 ||
                 (ev.key.keysym.sym == SDLK_RETURN &&
                  (ev.key.keysym.mod & KMOD_ALT))) {
-                bool fs = SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN;
-                SDL_SetWindowFullscreen(s_window,
-                                        fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                if (fs)
-                    SDL_SetWindowBordered(s_window, SDL_TRUE);
+                /* Out of fullscreen to the menus' mode, at the window's size: what
+                 * the menus show follows (#282). */
+                int to = !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN) ? 1
+                         : __atomic_load_n(&s_bl_fs, __ATOMIC_ACQUIRE) ? 0 : s_win_base;
+                window_apply(to, 0, 0);
+                nv2a_window_mode_changed(to);
             }
             break;
         default:
@@ -1134,6 +2012,11 @@ static VkPresentModeKHR choose_present_mode(PGRAPHVkState *r)
         immediate |= modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR;
         relaxed |= modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     }
+    s_fifo_held = false;
+    if (s_vsync == 0 && g_get_monotonic_time() < __atomic_load_n(&s_fifo_until, __ATOMIC_ACQUIRE)) {
+        s_fifo_held = true;
+        return VK_PRESENT_MODE_FIFO_KHR;   /* just after a display-mode change */
+    }
     if (s_vsync == 0 && immediate)
         return VK_PRESENT_MODE_IMMEDIATE_KHR;
     if (s_vsync == 3)   /* the menus' FIFO */
@@ -1145,8 +2028,13 @@ static VkPresentModeKHR choose_present_mode(PGRAPHVkState *r)
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
+static int s_swap_wait;   /* frames before a swapchain is tried again, after one that could not be used */
 static bool create_swapchain(PGRAPHVkState *r)
 {
+    if (s_swap_wait > 0) {
+        s_swap_wait--;
+        return false;
+    }
     VkSurfaceCapabilitiesKHR caps;
     VkSurfaceFormatKHR formats[32];
     uint32_t nf = 32;
@@ -1196,12 +2084,9 @@ static bool create_swapchain(PGRAPHVkState *r)
         s_system_turns = true;
     }
 
-    /* drawn into as well where a picture goes over it (layer_draw: the touch controls, Android only) */
-#ifdef __ANDROID__
+    /* drawn into as well: a picture over it (layer_draw: the touch controls, Android) and the last step down
+     * from a high render resolution (area_draw) */
     VkImageUsageFlags color_usage = caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-#else
-    VkImageUsageFlags color_usage = 0;
-#endif
 
     {
         VkPresentModeKHR mode = choose_present_mode(r);
@@ -1259,8 +2144,30 @@ static bool create_swapchain(PGRAPHVkState *r)
     }
 
     s_swapchain_color = color_usage != 0;
+    /* The images the driver made: it may make more than asked (#362, Mali-G615: a driver minimum of 6). Every one
+     * is checked, as the presents use whichever the driver hands back: a swapchain with one missing is not used. */
+    uint32_t made = 0;
+    VkResult got = vkGetSwapchainImagesKHR(r->device, s_swapchain, &made, NULL);
+    memset(s_images, 0, sizeof s_images);
     s_image_count = MAX_SWAP_IMAGES;
-    vkGetSwapchainImagesKHR(r->device, s_swapchain, &s_image_count, s_images);
+    if (got == VK_SUCCESS && made <= MAX_SWAP_IMAGES)
+        got = vkGetSwapchainImagesKHR(r->device, s_swapchain, &s_image_count, s_images);
+    bool images_ok = got == VK_SUCCESS && made > 0 && s_image_count == made;
+    for (uint32_t i = 0; images_ok && i < s_image_count; i++)
+        images_ok = s_images[i] != VK_NULL_HANDLE;
+    static int refused;
+    if (images_ok || refused < 4)
+        fprintf(stderr, "nv2a: swapchain images: %u made (%s)\n", made, images_ok ? "all there" : "NOT USABLE");
+    if (!images_ok) {
+        refused++;
+        s_image_count = 0;
+        destroy_swapchain(r);
+        s_swap_wait = 120;   /* (tried again in about two seconds, not every frame) */
+#ifdef __ANDROID__
+        s_surface_lost = true;   /* (and on a new surface) */
+#endif
+        return false;
+    }
     for (uint32_t i = 0; i < s_image_count; i++) {
         VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         vkCreateSemaphore(r->device, &si, NULL, &s_render_done[i]);
@@ -1321,7 +2228,9 @@ static void capture_display(PGRAPHState *pg)
     static char f9_prefix[4096];
     if (__atomic_load_n(&s_f9_frames, __ATOMIC_ACQUIRE) > 0) {
         if (!f9_prefix[0]) {
-            const char *home = getenv("HOME");
+            const char *home = getenv("NGB_CAPTURE_DIR");   /* (under a launcher) */
+            if (!home || !*home)
+                home = getenv("HOME");
             snprintf(f9_prefix, sizeof f9_prefix, "%s/ngb-frames", home ? home : ".");
             g_mkdir_with_parents(f9_prefix, 0755);
             strncat(f9_prefix, "/f", sizeof f9_prefix - strlen(f9_prefix) - 1);
@@ -1565,8 +2474,40 @@ static void fit_backdrop(const uint8_t *src, int sw, int sh, uint32_t *dst,
     }
 }
 
+/* A present's side of s_switching: false (the frame skipped) while the window changes mode. */
+static bool present_enter(void)
+{
+    __atomic_store_n(&s_in_present, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&s_switching, __ATOMIC_SEQ_CST))
+        return true;
+    __atomic_store_n(&s_in_present, 0, __ATOMIC_SEQ_CST);
+    return false;
+}
+
+static void present_leave(void)
+{
+    __atomic_store_n(&s_in_present, 0, __ATOMIC_SEQ_CST);
+}
+
+/* The FIFO hold over: a swapchain in the chosen mode again. */
+static void fifo_hold_check(void)
+{
+    if (s_fifo_held && g_get_monotonic_time() >= __atomic_load_n(&s_fifo_until, __ATOMIC_ACQUIRE))
+        s_resized = true;
+}
+
+static void present_pixels_now(PGRAPHVkState *r, VkBuffer buf, int w, int h);
+
 /* Show a w x h host picture (0xAARRGGBB) in the window. */
 static void present_pixels(PGRAPHVkState *r, VkBuffer buf, int w, int h)
+{
+    if (!present_enter())
+        return;
+    present_pixels_now(r, buf, w, h);
+    present_leave();
+}
+
+static void present_pixels_now(PGRAPHVkState *r, VkBuffer buf, int w, int h)
 {
     unsigned f = s_frame++ % FRAMES_IN_FLIGHT;
     uint32_t idx;
@@ -1582,6 +2523,8 @@ static void present_pixels(PGRAPHVkState *r, VkBuffer buf, int w, int h)
     if (res == VK_ERROR_SURFACE_LOST_KHR)
         s_surface_lost = true;
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+        return;
+    if (!swap_index_ok(r, f, idx))
         return;
     vkResetFences(r->device, 1, &s_fence[f]);
     VkCommandBuffer cmd = s_cmd[f];
@@ -1628,9 +2571,10 @@ static void present_pixels(PGRAPHVkState *r, VkBuffer buf, int w, int h)
     };
     res = vkQueuePresentKHR(r->queue, &pi);
     nv2a_vk_queue_unlock();
+    if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
+        __atomic_add_fetch(&s_presents, 1, __ATOMIC_RELAXED);
     if (res == VK_ERROR_OUT_OF_DATE_KHR || (res == VK_SUBOPTIMAL_KHR && !s_system_turns))
         s_resized = true;
-    drawable_check();
     if (res == VK_ERROR_SURFACE_LOST_KHR)
         s_surface_lost = true;
 }
@@ -1656,9 +2600,16 @@ static void overlay_run(PGRAPHState *pg)
             continue;
         }
 #endif
+        fifo_hold_check();
         if (s_resized || !s_swapchain) {
+            if (!present_enter()) {
+                g_usleep(16000);   /* (made once the window has changed) */
+                continue;
+            }
             s_resized = false;
-            if (!create_swapchain(r)) {
+            bool made = create_swapchain(r);
+            present_leave();
+            if (!made) {
                 g_usleep(16000);
                 continue;
             }
@@ -1795,25 +2746,12 @@ void nv2a_host_vk_present(PGRAPHState *pg)
  * the tick a whole refresh late). False to leave it to the tick. */
 static bool present_external_now(void)
 {
-    static int on = -1;   /* 0: the tick's; 1: at the hand-over; 2: at the hand-over, one a refresh */
+    static int on = -1;
     PGRAPHState *pg = s_pg;
-    if (on < 0) {
-        const char *pace = getenv("NV2A_PACE");
-        on = pace && !strcmp(pace, "tick") ? 0 : pace && !strcmp(pace, "auto") ? 2 : 1;
-    }
+    if (on < 0)
+        on = !(getenv("NV2A_PACE") && !strcmp(getenv("NV2A_PACE"), "tick"));
     if (!on || !pg || __atomic_load_n(&s_quality_set, __ATOMIC_ACQUIRE))
         return false;   /* (quality changes are the renderer's, applied on its thread) */
-    if (on == 2) {
-        /* One a refresh: the picture shown as soon as it lands, but never twice in one refresh -- the tick's even
-         * spacing with the hand-over's latency (NV2A_PACE=tick waits for the tick: a steady 60 fps, but the picture
-         * at the present is 7 ms old where the hand-over's is 0.2). */
-        extern volatile int64_t nv2a_vblank_us;
-        static int64_t shown_at;
-        int64_t tick = __atomic_load_n(&nv2a_vblank_us, __ATOMIC_RELAXED);
-        if (tick == shown_at)
-            return false;
-        shown_at = tick;
-    }
     /* claimed first: the tick must not present it again meanwhile */
     __atomic_store_n(&nv2a_ext_presented, __atomic_load_n(&nv2a_ext_pictures, __ATOMIC_ACQUIRE),
                      __ATOMIC_RELEASE);
@@ -1823,19 +2761,23 @@ static bool present_external_now(void)
     return true;
 }
 
-/* Diagnosis: where the title's thread spends its frame in the present path -- waiting for the present two
- * frames back, waiting for an image, queueing the present, and the path whole. Nanoseconds, summed since the
- * D3D renderer (src/d3d/vk/backend.cpp) last read them and divided by the frames it drew. */
-unsigned long long nv2a_present_wait_ns, nv2a_present_acq_ns, nv2a_present_queue_ns, nv2a_present_total_ns;
+static void present_frame(PGRAPHState *pg, bool on_pfifo);
 
 static void present_locked(PGRAPHState *pg, bool on_pfifo)
+{
+    if (!present_enter())
+        return;
+    present_frame(pg, on_pfifo);
+    present_leave();
+}
+
+static void present_frame(PGRAPHState *pg, bool on_pfifo)
 {
     PGRAPHVkState *r = pg->vk_renderer_state;
     VkCommandBuffer cmd;
     uint32_t idx;
     VkResult res;
     unsigned f;
-    unsigned long long diag_t0 = stat_now_ns();
 
     {
         /* NV2A_CAPTURE=prefix: the display image as PPM every 300 frames;
@@ -1880,6 +2822,7 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
         fps_init(r);
     }
     fps_track();
+    fifo_hold_check();
     if (s_resized || !s_swapchain) {
         s_resized = false;
         if (!create_swapchain(r))
@@ -1892,7 +2835,10 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
                     __atomic_load_n(&s_ext_image, __ATOMIC_ACQUIRE) != VK_NULL_HANDLE)) {
         extern volatile int nv2a_vblank_hold;
         nv2a_vblank_hold = 1;
+        present_leave();   /* (overlay_run's presents and swapchains enter and leave on their own) */
         overlay_run(pg);
+        while (!present_enter())
+            g_usleep(1000);
         nv2a_vblank_hold = 0;
         if (s_resized || !s_swapchain) {
             s_resized = false;
@@ -1906,18 +2852,10 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
                                 s_q_scale, s_q_aniso, s_q_shadow);
 
     f = s_frame++ % FRAMES_IN_FLIGHT;
-    {
-        unsigned long long w = stat_now_ns();
-        vkWaitForFences(r->device, 1, &s_fence[f], VK_TRUE, UINT64_MAX);
-        nv2a_present_wait_ns += stat_now_ns() - w;
-    }
+    vkWaitForFences(r->device, 1, &s_fence[f], VK_TRUE, UINT64_MAX);
 
-    {
-        unsigned long long w = stat_now_ns();
-        res = vkAcquireNextImageKHR(r->device, s_swapchain, 0, s_acquired[f],
-                                    VK_NULL_HANDLE, &idx);
-        nv2a_present_acq_ns += stat_now_ns() - w;
-    }
+    res = vkAcquireNextImageKHR(r->device, s_swapchain, 0, s_acquired[f],
+                                VK_NULL_HANDLE, &idx);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         s_resized = true;
         return;
@@ -1930,9 +2868,10 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
         s_surface_lost = true;
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
         return;
+    if (!swap_index_ok(r, f, idx))
+        return;
     vkResetFences(r->device, 1, &s_fence[f]);
 
-    unsigned long long present_t0 = stat_now_ns();
     cmd = s_cmd[f];
     vkResetCommandBuffer(cmd, 0);
     {
@@ -2011,7 +2950,11 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
             sh /= 2;
             n++;
         }
-        halving_images(r, n, pw, ph);
+        /* what is left is a reduction both ways: the area filter, from the last halving or a copy of the
+         * picture (an image it can read) */
+        bool area = sw >= (uint32_t)dw && sh >= (uint32_t)dh && (sw > (uint32_t)dw || sh > (uint32_t)dh) &&
+                    area_ready(r);
+        halving_images(r, n, pw, ph, area && n == 0);
         VkImage src = picture;
         uint32_t cw = pw, ch = ph;
         for (int i = 0; i < n && s_half[i]; i++) {
@@ -2036,12 +2979,31 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
             cw = s_half_w[i];
             ch = s_half_h[i];
         }
+        int lv = n > 0 && s_half[n - 1] && src == s_half[n - 1] ? n - 1 : -1;
+        if (area && n == 0 && s_half[FULL_COPY]) {   /* the picture as it is, into an image the filter reads */
+            barrier(cmd, s_half[FULL_COPY], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkImageBlit same = {
+                .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                .srcOffsets = { { 0, 0, 0 }, { (int32_t)cw, (int32_t)ch, 1 } },
+                .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                .dstOffsets = { { 0, 0, 0 }, { (int32_t)cw, (int32_t)ch, 1 } },
+            };
+            vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_half[FULL_COPY],
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &same, VK_FILTER_NEAREST);
+            barrier(cmd, s_half[FULL_COPY], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            lv = FULL_COPY;
+        }
         /* The display image is bottom up; an external picture top down. */
-        blit.srcOffsets[0] = (VkOffset3D){ 0, ext ? 0 : (int32_t)ch, 0 };
-        blit.srcOffsets[1] = (VkOffset3D){ (int32_t)cw, ext ? (int32_t)ch : 0, 1 };
-        vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       s_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                       &blit, VK_FILTER_LINEAR);
+        if (!(area && lv >= 0 && area_draw(r, cmd, idx, lv, cw, ch, !ext, x0, y0, dw, dh))) {
+            blit.srcOffsets[0] = (VkOffset3D){ 0, ext ? 0 : (int32_t)ch, 0 };
+            blit.srcOffsets[1] = (VkOffset3D){ (int32_t)cw, ext ? (int32_t)ch : 0, 1 };
+            vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           s_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                           &blit, VK_FILTER_LINEAR);
+        }
         if (!ext)
             barrier(cmd, picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -2088,8 +3050,7 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
         nv2a_vk_queue_lock();
         VK_CHECK(vkQueueSubmit(r->queue, 1, &si, s_fence[f]));
     }
-    {   /* (the CPU of this path is the title thread's own, counted where the renderer's frame ends:
-         * src/d3d/vk/backend.cpp -- adding the wall clock here counted the waiting too, twice over) */
+    {
         VkPresentInfoKHR pi = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,
@@ -2098,17 +3059,15 @@ static void present_locked(PGRAPHState *pg, bool on_pfifo)
             .pSwapchains = &s_swapchain,
             .pImageIndices = &idx,
         };
-        unsigned long long w = stat_now_ns();
         res = vkQueuePresentKHR(r->queue, &pi);
-        nv2a_present_queue_ns += stat_now_ns() - w;
         nv2a_vk_queue_unlock();
+        if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
+            __atomic_add_fetch(&s_presents, 1, __ATOMIC_RELAXED);
         if (res == VK_ERROR_OUT_OF_DATE_KHR || (res == VK_SUBOPTIMAL_KHR && !s_system_turns))
             s_resized = true;
-        drawable_check();
         if (res == VK_ERROR_SURFACE_LOST_KHR)
             s_surface_lost = true;
     }
-    nv2a_present_total_ns += stat_now_ns() - diag_t0;
     lat_note(ext);
 }
 
@@ -2126,9 +3085,15 @@ void nv2a_host_vk_finalize(PGRAPHState *pg)
         if (s_fence[i]) vkDestroyFence(r->device, s_fence[i], NULL);
         if (s_acquired[i]) vkDestroySemaphore(r->device, s_acquired[i], NULL);
     }
-    for (int i = 0; i < MAX_HALVINGS; i++)
+    for (int i = 0; i <= MAX_HALVINGS; i++) {
+        if (s_half_view[i])
+            vkDestroyImageView(r->device, s_half_view[i], NULL);
         if (s_half[i])
             vmaDestroyImage(r->allocator, s_half[i], s_half_mem[i]);
+        s_half_view[i] = VK_NULL_HANDLE;
+        s_half[i] = VK_NULL_HANDLE;
+    }
+    area_destroy(r);
     for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
         if (s_ovl_buf[i])
             vmaDestroyBuffer(r->allocator, s_ovl_buf[i], s_ovl_mem[i]);
@@ -2143,4 +3108,11 @@ void nv2a_host_vk_finalize(PGRAPHState *pg)
         ANativeWindow_release(s_surface_window);
     s_surface_window = NULL;
 #endif
+}
+
+/* How many pictures the window has been handed so far: for a title that waits for the screen to really show something
+ * (Android's start with a chosen driver: frames the game runs do not prove the picture reaches the screen) */
+unsigned nv2a_present_count(void)
+{
+    return __atomic_load_n(&s_presents, __ATOMIC_RELAXED);
 }

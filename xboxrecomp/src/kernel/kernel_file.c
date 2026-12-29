@@ -16,6 +16,8 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include "platform/vcpu.h"
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -35,6 +37,39 @@ void (*xbox_GuestDmaWriteHook)(void *host, size_t len);
 /* Called for every read the title makes, with the host path of the file
  * (NULL if unknown); a front end uses it to see a movie playing. */
 void (*xbox_FileReadHook)(const char *host_path, uint64_t offset, size_t len);
+
+/* While the drive works the virtual CPU goes to the other guest threads, as on the Xbox, whose drive writes to memory
+ * by itself: held through a read, a hard drive's seek kept the GPU's interrupts and the whole game waiting (#364).
+ * They run meanwhile, so the bytes come into a buffer of the runtime's and are copied once the CPU is back: in the
+ * title's own, the GPU's dirty tracking could write-protect a page again under the read, which then fails. */
+#if XBOX_HAS_VCPU
+#define DRIVE_BEGIN() vcpu_block_begin()
+#define DRIVE_END()   vcpu_block_end()
+#else
+#define DRIVE_BEGIN() ((void)0)
+#define DRIVE_END()   ((void)0)
+#endif
+
+/* The buffer for a read of n bytes, freed by the caller; NULL: read into the title's own, holding the CPU. Only a read
+ * at a given place: one at the file's position moves it, and another thread's on the same handle must not come between.
+ * With it a handle of the read's own (closed by the caller): another thread may close the title's meanwhile, and the
+ * next file opened be given its number. */
+static void *drive_buffer(HANDLE file, ULONG n, PLARGE_INTEGER at, HANDLE *held)
+{
+    *held = NULL;
+#if XBOX_HAS_VCPU
+    if (n && at && at->QuadPart >= 0 && vcpu_self()) {
+        void *own = malloc(n);
+        if (own && DuplicateHandle(GetCurrentProcess(), file, GetCurrentProcess(), held, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            return own;
+        free(own);
+        *held = NULL;
+    }
+#else
+    (void)file; (void)n; (void)at;
+#endif
+    return NULL;
+}
 
 /* Get the ANSI path from OBJECT_ATTRIBUTES (platform-independent). */
 static const char* get_xbox_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
@@ -203,11 +238,15 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
+        DRIVE_BEGIN();
         if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
             CreateDirectoryW(win_path, NULL);
         h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        DWORD open_err = GetLastError();
+        DRIVE_END();
+        SetLastError(open_err);
     } else {
         /* XBOX_FILE_NO_INTERMEDIATE_BUFFERING is not passed on as
          * FILE_FLAG_NO_BUFFERING (the POSIX backend ignores it too): Windows
@@ -224,9 +263,13 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             !(DesiredAccess & (XBOX_DELETE | XBOX_FILE_WRITE_ATTRIBUTES)) &&   /* (a delete or rename: the file's own) */
             xbox_mod_path(win_path, win_path, MAX_PATH))
             fprintf(stderr, "  [MODS] %S\n", win_path);
+        DRIVE_BEGIN();
         h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
             xbox_share_to_win32(ShareAccess), NULL,
             xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
+        DWORD open_err = GetLastError();
+        DRIVE_END();
+        SetLastError(open_err);
     }
 
     if (h == INVALID_HANDLE_VALUE) {
@@ -291,14 +334,29 @@ NTSTATUS __stdcall xbox_NtReadFile(
             SetFilePointerEx(FileHandle, zero, &at, FILE_CURRENT);
         xbox_FileReadHook(n && n < sizeof path ? path : NULL, (uint64_t)at.QuadPart, Length);
     }
-    if (xbox_GuestDmaWriteHook)
+    HANDLE held;
+    void *own = drive_buffer(FileHandle, Length, ByteOffset, &held);
+    if (!own && xbox_GuestDmaWriteHook)
         xbox_GuestDmaWriteHook(Buffer, Length);
 
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
         ov.Offset = ByteOffset->LowPart;
         ov.OffsetHigh = ByteOffset->HighPart;
-        result = ReadFile(FileHandle, Buffer, Length, &bytes_read, &ov);
+        if (own) DRIVE_BEGIN();
+        result = ReadFile(own ? held : FileHandle, own ? own : Buffer, Length, &bytes_read, &ov);
+        DWORD read_err = GetLastError();
+        if (own) {
+            DRIVE_END();
+            if (bytes_read) {
+                if (xbox_GuestDmaWriteHook)
+                    xbox_GuestDmaWriteHook(Buffer, bytes_read);
+                memcpy(Buffer, own, bytes_read);
+            }
+            free(own);
+            CloseHandle(held);
+        }
+        SetLastError(read_err);
     } else {
         result = ReadFile(FileHandle, Buffer, Length, &bytes_read, NULL);
     }
@@ -718,7 +776,13 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
             return STATUS_UNSUCCESSFUL;
         }
         WCHAR* clean_path = dir_path;
-        if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
+        if (wcsncmp(clean_path, L"\\\\?\\UNC\\", 8) == 0) {
+            /* a network folder, \\?\UNC\server\share\...: to \\server\share\... (left as "UNC\server\...",
+             * a path from the current folder, every listing came back empty: no movies found, no HDD
+             * cache made, and the game's disc error on a mapped network drive; #317) */
+            clean_path += 6;
+            clean_path[0] = L'\\';
+        } else if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
             clean_path += 4;
         if (FileName && FileName->Buffer) {
             WCHAR pattern_wide[MAX_PATH];
@@ -746,9 +810,14 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         }
     }
 
-    /* FATX enumeration never exposes the host's dot directories. */
+    /* FATX enumeration never exposes the host's dot directories. Nor can a console's folder hold
+     * a file of 2 GiB or more as a title counts sizes: one in the game's folder (the disc image
+     * it was installed from, left or put there) made Ninja Gaiden Black's file layer fail its
+     * scan of the folder and the game wait on it for good, a black window from the start. */
     while (!wcscmp(ctx->find_data.cFileName, L".") ||
-           !wcscmp(ctx->find_data.cFileName, L"..")) {
+           !wcscmp(ctx->find_data.cFileName, L"..") ||
+           (!(ctx->find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            (ctx->find_data.nFileSizeHigh || ctx->find_data.nFileSizeLow >= 0x80000000u))) {
         if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
             FindClose(ctx->find_handle);
             ctx->find_handle = NULL;
@@ -913,16 +982,29 @@ NTSTATUS __stdcall xbox_NtCreateFile(
 
     int fd;
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
-        if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
-            mkdir(host_path, 0755);   /* EEXIST is fine */
+        /* Made only when it is not there: the title opens its cache folder before each read of it (#239),
+         * and a mkdir on Android's shared storage is a trip to its storage service. */
+        DRIVE_BEGIN();
         fd = open(host_path, O_RDONLY | O_DIRECTORY);
+        if (fd < 0 && errno == ENOENT &&
+            (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)) {
+            mkdir(host_path, 0755);   /* EEXIST is fine */
+            fd = open(host_path, O_RDONLY | O_DIRECTORY);
+        }
+        int open_err = errno;
+        DRIVE_END();
+        errno = open_err;
     } else {
         /* an existing file opened only to read: a mod in its place (#179, kernel_path.c) */
         if (CreateDisposition == XBOX_FILE_OPEN && !(posix_open_flags(DesiredAccess, CreateDisposition) & O_RDWR) &&
             !(DesiredAccess & (XBOX_DELETE | XBOX_FILE_WRITE_ATTRIBUTES)) &&   /* (a delete or rename: the file's own) */
             xbox_mod_path(host_path, host_path, MAX_PATH))
             fprintf(stderr, "  [MODS] %s\n", host_path);
+        DRIVE_BEGIN();
         fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
+        int open_err = errno;
+        DRIVE_END();
+        errno = open_err;
     }
 
     if (fd < 0) {
@@ -959,19 +1041,55 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_INVALID_HANDLE;
     }
 
-    if (ByteOffset && ByteOffset->QuadPart >= 0)
-        lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
+    /* At the given offset or the file's position, without moving it first: a seek and a read apart, two
+     * threads reading one handle took each other's place. */
+    off_t at = ByteOffset && ByteOffset->QuadPart >= 0 ? (off_t)ByteOffset->QuadPart : lseek(fd, 0, SEEK_CUR);
     if (xbox_FileReadHook)
-        xbox_FileReadHook(w32_handle_path(FileHandle),
-                          (uint64_t)lseek(fd, 0, SEEK_CUR), Length);
+        xbox_FileReadHook(w32_handle_path(FileHandle), (uint64_t)at, Length);
 
     /* A syscall does not fault on a write-protected page, it fails: let a
      * tracker of guest memory (the GPU's dirty pages) unprotect it first. */
-    if (xbox_GuestDmaWriteHook)
+    HANDLE held;
+    void *own = drive_buffer(FileHandle, Length, ByteOffset, &held);
+    char *to = own ? own : Buffer;
+    if (!own && xbox_GuestDmaWriteHook)
         xbox_GuestDmaWriteHook(Buffer, Length);
-    ssize_t n = read(fd, Buffer, Length);
-    if (n < 0) {
-        XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
+    /* All that was asked, up to the file's end: a read may stop short (Android's FUSE storage, SD cards) or be
+     * interrupted by a signal, and the title took a failed or short read of its disc as a dirty disc (#237). */
+    ssize_t n = 0;
+    int err = 0;
+    off_t was = own ? lseek(fd, 0, SEEK_CUR) : 0;
+    if (own)
+        DRIVE_BEGIN();
+    while ((size_t)n < Length) {
+        ssize_t r = pread(fd, to + n, Length - (size_t)n, at + n);
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN)
+                continue;
+            err = errno;
+            break;
+        }
+        if (r == 0)
+            break;
+        n += r;
+    }
+    if (own) {
+        DRIVE_END();
+        if (n > 0) {
+            if (xbox_GuestDmaWriteHook)
+                xbox_GuestDmaWriteHook(Buffer, (size_t)n);
+            memcpy(Buffer, own, (size_t)n);
+        }
+        free(own);
+    }
+    /* The position past what was read, as read() leaves it -- not if another thread moved it during the read: its own
+     * next read goes on from there. */
+    if ((n > 0 || !err) && (!own || lseek(fd, 0, SEEK_CUR) == was))
+        lseek(fd, at + n, SEEK_SET);
+    if (own)
+        CloseHandle(held);
+    if (err && n == 0) {
+        fprintf(stderr, "[FILE] read of %u at %lld failed: errno %d\n", (unsigned)Length, (long long)at, err);
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
         return STATUS_UNSUCCESSFUL;
@@ -1273,11 +1391,33 @@ typedef struct {
     HANDLE handle;
     DIR*   dir;
     char   pattern[64];
+    int    entries;   /* names this search's listing gave (not . and ..) */
+    int    retries;   /* readings of it again */
 } DIR_CONTEXT;
 
 static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
 static BOOL s_dir_cs_init = FALSE;
+
+/* A listing that failed or came back empty is read again (#242). The game's own
+ * folders are never empty, and CRI's file-info cache walks one twice: once to size
+ * its table, once to fill it. On a phone the first walk once found nothing (its
+ * FindFirstFile failing reads as "no files"), the second found the movies, the
+ * table had no room for the first one, and CRI returned without releasing its lock:
+ * the main and loader threads then waited on it for good, a black screen. A truly
+ * empty folder costs DIR_RETRIES short waits. */
+#define DIR_RETRIES 5
+
+static DIR *dir_open_retry(const char *dpath)
+{
+    for (int i = 0;; i++) {
+        DIR *d = opendir(dpath);
+        if (d || i >= DIR_RETRIES || errno == ENOENT || errno == ENOTDIR)
+            return d;
+        fprintf(stderr, "[FILE] opening the folder %s failed (errno %d), again\n", dpath, errno);
+        usleep(2000);
+    }
+}
 
 NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
@@ -1313,7 +1453,9 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         if (ctx->dir) { closedir(ctx->dir); ctx->dir = NULL; }
         const char* dpath = w32_handle_path(FileHandle);
         if (!dpath) { LeaveCriticalSection(&s_dir_cs); return STATUS_UNSUCCESSFUL; }
-        ctx->dir = opendir(dpath);
+        ctx->dir = dir_open_retry(dpath);
+        ctx->entries = 0;
+        ctx->retries = 0;
         if (!ctx->dir) {
             LeaveCriticalSection(&s_dir_cs);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
@@ -1333,8 +1475,31 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     struct dirent* de;
     const char* dpath = w32_handle_path(FileHandle);
     struct stat st;
+    char full[4096];   /* (a host path: longer than MAX_PATH in a deep folder, then never cut short) */
     for (;;) {
+        errno = 0;
         de = readdir(ctx->dir);
+        if (!de && (errno || ctx->entries == 0) && ctx->retries < DIR_RETRIES) {
+            int err = errno;
+            ctx->retries++;
+            if (err)
+                fprintf(stderr, "[FILE] listing %s failed (errno %d), again\n", dpath ? dpath : "?", err);
+            usleep(2000);
+            if (ctx->entries == 0 && dpath) {   /* nothing given yet: from the start (after an error the
+                                                 * position is kept, and names given are not given twice) */
+                closedir(ctx->dir);
+                ctx->dir = dir_open_retry(dpath);
+                if (!ctx->dir) {
+                    ctx->handle = NULL;
+                    LeaveCriticalSection(&s_dir_cs);
+                    IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+                    return STATUS_NO_MORE_FILES;
+                }
+            }
+            continue;
+        }
+        if (de && ctx->retries && ctx->entries == 0 && strcmp(de->d_name, ".") && strcmp(de->d_name, ".."))
+            fprintf(stderr, "[FILE] listing %s gave names at reading %d\n", dpath ? dpath : "?", ctx->retries + 1);
         if (!de) {
             closedir(ctx->dir);
             ctx->dir = NULL;
@@ -1345,12 +1510,16 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         }
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
             continue;
-        if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) == 0)
-            break;
+        ctx->entries++;
+        if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) != 0)
+            continue;
+        /* (a file of 2 GiB or more is left out: see the Windows side) */
+        snprintf(full, sizeof(full), "%s/%s", dpath ? dpath : ".", de->d_name);
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0x80000000LL)
+            continue;
+        break;
     }
 
-    char full[MAX_PATH];
-    snprintf(full, sizeof(full), "%s/%s", dpath ? dpath : ".", de->d_name);
     {
         char mod[MAX_PATH];   /* a mod's size in place of the file's (CRI sizes a file this way) */
         if (stat(xbox_mod_path(full, mod, MAX_PATH) ? mod : full, &st) != 0)

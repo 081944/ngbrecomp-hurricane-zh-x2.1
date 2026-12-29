@@ -15,36 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __ANDROID__
-static unsigned g_touch_buttons, g_touch_packet;
-static int g_touch_axes[4], g_touch_enabled;
-void xbox_AndroidTouchSet(unsigned buttons, int lx, int ly, int rx, int ry)
-{
-    __atomic_store_n(&g_touch_buttons, buttons, __ATOMIC_RELAXED);
-    int values[4] = {lx, ly, rx, ry};
-    for (int i = 0; i < 4; i++) __atomic_store_n(&g_touch_axes[i], values[i], __ATOMIC_RELAXED);
-    __atomic_store_n(&g_touch_enabled, 1, __ATOMIC_RELEASE);
-}
-
-static DWORD touch_merge(DWORD port, XBOX_INPUT_STATE *state, DWORD result)
-{
-    if (port != 0 || !state || !__atomic_load_n(&g_touch_enabled, __ATOMIC_ACQUIRE)) return result;
-    if (result != ERROR_SUCCESS) memset(state, 0, sizeof(*state));
-    unsigned buttons = __atomic_load_n(&g_touch_buttons, __ATOMIC_RELAXED);
-    state->Gamepad.wButtons |= (WORD)(buttons >> 8);
-    for (int i = 0; i < 8; i++)
-        if (buttons & (1u << i)) state->Gamepad.bAnalogButtons[i] = 255;
-    SHORT *axes[4] = {&state->Gamepad.sThumbLX, &state->Gamepad.sThumbLY,
-                      &state->Gamepad.sThumbRX, &state->Gamepad.sThumbRY};
-    for (int i = 0; i < 4; i++) {
-        int value = __atomic_load_n(&g_touch_axes[i], __ATOMIC_RELAXED);
-        if (value) *axes[i] = (SHORT)value;
-    }
-    state->dwPacketNumber += __atomic_add_fetch(&g_touch_packet, 1, __ATOMIC_RELAXED);
-    return ERROR_SUCCESS;
-}
-#endif
-
 /* ======================================================================== */
 #if defined(_WIN32) && !defined(XBOX_SDL_BACKENDS)
 /* ====================  XInput backend  ================================== */
@@ -276,6 +246,11 @@ void xbox_InputMouseStick(float full, short *x, short *y)
     *x = *y = 0;
 }
 
+void xbox_InputMouseTake(int *dx, int *dy)
+{
+    *dx = *dy = 0;
+}
+
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
     XINPUT_VIBRATION xi_vib;
@@ -321,6 +296,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 
 static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
 static SDL_Joystick *g_vpad;   /* RECOMP_PAD_HOST's test pad: the only one taken while it is there */
+static SDL_Joystick *g_vpad_idle;   /* RECOMP_PAD_HOST_IDLE=1: an idle pad found before it (#314's mouse) */
 /* Each slot's joystick instance and SDL controller type, cached on the window's thread (open_controllers),
  * for xbox_InputPadPlayStation; -1 an empty slot. */
 static volatile int g_pad_id[XBOX_MAX_CONTROLLERS] = { -1, -1, -1, -1 };
@@ -351,7 +327,8 @@ static void open_controllers(void)
         int s, have = 0;
         if (!SDL_IsGameController(i))
             continue;
-        if (g_vpad && SDL_JoystickGetDeviceInstanceID(i) != SDL_JoystickInstanceID(g_vpad))
+        if (g_vpad && SDL_JoystickGetDeviceInstanceID(i) != SDL_JoystickInstanceID(g_vpad) &&
+            !(g_vpad_idle && SDL_JoystickGetDeviceInstanceID(i) == SDL_JoystickInstanceID(g_vpad_idle)))
             continue;
 #ifdef __ANDROID__
         /* Fingerprint sensors on many phones (uinput-fpc, uinput-goodix) say they are game controllers: taken as
@@ -399,12 +376,16 @@ static volatile int g_labels = 1, g_labels_set = -1;   /* Nintendo pads by label
  * title's bindings and its pairs read it, unlike RECOMP_PAD_LIVE's USB pad). Each line appended to the file
  * is <button>[+<button>...][:<hold ms>] (150 ms by default), one after another with 200 ms between (none
  * after a line starting with &, to change what is held without letting go):
- * a b x y lb rb lt rt start back ls rs up down left right. Polled on the window's thread. */
-static struct { unsigned mask; Uint64 at, until; } g_vq[64];
+ * a b x y lb rb lt rt start back ls rs up down left right, and the sticks: lsl lsr lsu lsd rsl rsr rsu rsd
+ * (left stick left ... right stick down), all the way or by a percentage after it (rsr30). Polled on the
+ * window's thread. */
+static struct { unsigned mask; short ax[4]; Uint64 at, until; } g_vq[64];
 static int g_vq_n, g_vq_on = -1;
+static short g_vq_ax[4];
 
-static unsigned vpad_mask(const char *s, unsigned *hold)
+static unsigned vpad_mask(const char *s, unsigned *hold, short ax[4])
 {
+    static const char *const stick[] = { "lsl", "lsr", "lsu", "lsd", "rsl", "rsr", "rsu", "rsd" };
     static const char *const name[] = { "a", "b", "x", "y", "back", NULL, "start", "ls", "rs", "lb", "rb",
                                         "up", "down", "left", "right" };   /* (SDL_CONTROLLER_BUTTON_*) */
     unsigned m = 0;
@@ -412,6 +393,13 @@ static unsigned vpad_mask(const char *s, unsigned *hold)
     while (*s) {
         size_t n = strcspn(s, "+:\r\n");
         int b = -1;
+        for (int i = 0; i < 8; i++)
+            if (n >= 3 && !strncmp(s, stick[i], 3) && strspn(s + 3, "0123456789") == n - 3) {
+                int pct = n > 3 ? atoi(s + 3) : 100;
+                int v = (pct > 100 ? 100 : pct) * 32767 / 100;
+                ax[(i / 4) * 2 + ((i % 4) >= 2)] = (short)((i % 2) ? v : -v);   /* (x: left -, y: up -) */
+                m |= 1u << 31;
+            }
         for (int i = 0; i < (int)(sizeof name / sizeof *name); i++)
             if (name[i] && strlen(name[i]) == n && !strncmp(s, name[i], n))
                 b = i;
@@ -450,7 +438,8 @@ static void vpad_poll(void)
             line[nl] = 0;
             nl = 0;
             int join = line[0] == '&';
-            unsigned hold, m = vpad_mask(line + join, &hold);
+            short ax[4] = { 0, 0, 0, 0 };
+            unsigned hold, m = vpad_mask(line + join, &hold, ax);
             if (!m || g_vq_n >= 64)
                 continue;
             static Uint64 last_until;                  /* (the last one's end, popped or not) */
@@ -458,6 +447,7 @@ static void vpad_poll(void)
             if (at < now) at = now;
             last_until = at + hold;
             g_vq[g_vq_n].mask = m;
+            memcpy(g_vq[g_vq_n].ax, ax, sizeof ax);
             g_vq[g_vq_n].at = at;
             g_vq[g_vq_n].until = at + hold;
             g_vq_n++;
@@ -467,14 +457,22 @@ static void vpad_poll(void)
     if (f)
         fclose(f);
     unsigned m = 0;
+    short ax[4] = { 0, 0, 0, 0 };
     while (g_vq_n && now >= g_vq[0].until) {
         memmove(g_vq, g_vq + 1, --g_vq_n * sizeof *g_vq);
     }
-    if (g_vq_n && now >= g_vq[0].at)
+    if (g_vq_n && now >= g_vq[0].at) {
         m = g_vq[0].mask;
-    if ((int)m == g_vq_on)
+        memcpy(ax, g_vq[0].ax, sizeof ax);
+    }
+    if ((int)m == g_vq_on && !memcmp(ax, g_vq_ax, sizeof ax))
         return;
     g_vq_on = (int)m;
+    memcpy(g_vq_ax, ax, sizeof ax);
+    SDL_JoystickSetVirtualAxis(g_vpad, SDL_CONTROLLER_AXIS_LEFTX, ax[0]);
+    SDL_JoystickSetVirtualAxis(g_vpad, SDL_CONTROLLER_AXIS_LEFTY, ax[1]);
+    SDL_JoystickSetVirtualAxis(g_vpad, SDL_CONTROLLER_AXIS_RIGHTX, ax[2]);
+    SDL_JoystickSetVirtualAxis(g_vpad, SDL_CONTROLLER_AXIS_RIGHTY, ax[3]);
     for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && b < 15; b++)
         SDL_JoystickSetVirtualButton(g_vpad, b, (m >> b) & 1);
     SDL_JoystickSetVirtualAxis(g_vpad, SDL_CONTROLLER_AXIS_TRIGGERLEFT, (m >> 16) & 1 ? 32767 : -32768);
@@ -492,6 +490,16 @@ static void vpad_attach(void)
     d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
     d.naxes = SDL_CONTROLLER_AXIS_MAX;
     d.nbuttons = 15;
+    const char *idle = getenv("RECOMP_PAD_HOST_IDLE");
+    if (idle && *idle && *idle != '0') {
+        d.name = "Idle pad";
+        int k = SDL_JoystickAttachVirtualEx(&d);
+        g_vpad_idle = k < 0 ? NULL : SDL_JoystickOpen(k);
+        if (g_vpad_idle) {   /* (triggers at rest, or they read half down) */
+            SDL_JoystickSetVirtualAxis(g_vpad_idle, SDL_CONTROLLER_AXIS_TRIGGERLEFT, -32768);
+            SDL_JoystickSetVirtualAxis(g_vpad_idle, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, -32768);
+        }
+    }
     d.name = "Test pad";
     int i = SDL_JoystickAttachVirtualEx(&d);
     g_vpad = i < 0 ? NULL : SDL_JoystickOpen(i);
@@ -502,12 +510,56 @@ static void vpad_attach(void)
     fprintf(stderr, "  PAD: host test pad from %s%s\n", p, g_vpad ? "" : " (not attached)");
 }
 
+/* The joystick instance whose button was last pressed, to move into port 1 (-1 none): the game reads only the
+ * first port, and a pad found after other devices SDL takes for controllers (an Android tablet's Bluetooth mouse
+ * and keyboard, #314) or a second pad picked up instead of the first would do nothing. Set by pad_event_watch,
+ * done after the pump (see there). */
+static volatile int g_promote = -1;
+/* the times (SDL's, ms) of the last button down on port 1's device and on the one asking to take it */
+static volatile uint32_t g_pad0_down_ms, g_promote_ms;
+
+static void promote_pad(int id)
+{
+    /* One press seen from two devices (a pad both as itself and through a virtual one): port 1's device pressed at
+     * the same moment, so no swap -- they would trade the port on every press */
+    uint32_t a = __atomic_load_n(&g_pad0_down_ms, __ATOMIC_ACQUIRE), b = __atomic_load_n(&g_promote_ms, __ATOMIC_ACQUIRE);
+    if (a && (a > b ? a - b : b - a) < 50)
+        return;
+    SDL_LockMutex(g_pad_lock);
+    for (int s = 1; s < XBOX_MAX_CONTROLLERS; s++)
+        if (g_pads[s] && g_pad_id[s] == id) {
+            SDL_GameController *c = g_pads[0];
+            int pid = g_pad_id[0], type = g_pad_type[0];
+            BOOL conn = g_controller_connected[0];
+            /* A device SDL does not know (a keyboard's arrows as a D-pad) does not take the port from a known pad */
+            if (c && g_pad_type[s] == SDL_CONTROLLER_TYPE_UNKNOWN && type != SDL_CONTROLLER_TYPE_UNKNOWN)
+                break;
+            if (c)
+                SDL_GameControllerRumble(c, 0, 0, 0);   /* (only port 1 is driven: it would hum on) */
+            /* (the type before the id: xbox_InputPadPlayStation reads them unlocked) */
+            g_pad_type[0] = g_pad_type[s];        g_pad_type[s] = type;
+            g_pads[0] = g_pads[s];                g_pads[s] = c;
+            g_pad_id[0] = g_pad_id[s];            g_pad_id[s] = pid;
+            g_controller_connected[0] = g_controller_connected[s];
+            g_controller_connected[s] = conn;
+            /* (the same press from the device now on port 2, if its event comes after this: no swap back) */
+            __atomic_store_n(&g_pad0_down_ms, __atomic_load_n(&g_promote_ms, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+            fprintf(stderr, "[INPUT] pad %d -> 1: %s (type %d; the one before: %s, type %d)\n", s + 1,
+                    SDL_GameControllerName(g_pads[0]), g_pad_type[0], c ? SDL_GameControllerName(c) : "none", type);
+            break;
+        }
+    SDL_UnlockMutex(g_pad_lock);
+}
+
 /* The window's thread, after it pumped SDL's events (outside its locks). */
 void xbox_InputHotplugPoll(void)
 {
+    int id;
     vpad_poll();
     if (g_pad_lock && __atomic_exchange_n(&g_hotplug, 0, __ATOMIC_ACQ_REL))
         open_controllers();
+    if (g_pad_lock && (id = __atomic_exchange_n(&g_promote, -1, __ATOMIC_ACQ_REL)) >= 0)
+        promote_pad(id);
 }
 
 /* A Nintendo pad's face buttons by their labels (1: the game's A is the one marked A) or by their places (0: the
@@ -520,10 +572,57 @@ void xbox_InputNintendoLabels(int labels)
 }
 /* Mouse motion since the last sample, for the right stick (see keyboard_state). */
 static volatile int g_mouse_dx, g_mouse_dy;
+/* The same motion again, in counts, for a title that turns by it directly (xbox_InputMouseTake). */
+static volatile int g_take_dx, g_take_dy;
 
 static void set_kbm(int on)
 {
+    if (on && __atomic_load_n(&g_kbm_active, __ATOMIC_ACQUIRE) != 1) {
+        /* the motion while a pad was in use (it may have aimed a bow, #375) is not the camera's */
+        __atomic_store_n(&g_mouse_dx, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_mouse_dy, 0, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&g_kbm_active, on, __ATOMIC_RELEASE);
+}
+
+/* What each pad holds down, by its joystick instance: a bit a button, two more for the triggers. Kept from the events
+ * themselves, by pad_event_watch alone: SDL calls it on whatever thread an event comes from, one at a time (on Windows
+ * a captured mouse's motion on a thread of SDL's own, on Android the Java one), and asking SDL for a pad's state there
+ * takes the joystick lock while the window's thread, holding it, waits to hand its pad's events to this same watch. */
+static struct { int id; unsigned held; } g_held[XBOX_MAX_CONTROLLERS] = { { -1, 0 }, { -1, 0 }, { -1, 0 }, { -1, 0 } };
+
+static void note_held(int id, unsigned bit, int down)
+{
+    int at = -1;
+    for (int i = 0; i < XBOX_MAX_CONTROLLERS && at < 0; i++)
+        if (g_held[i].id == id)
+            at = i;
+    if (at < 0) {
+        if (!down)
+            return;
+        for (int i = 0; i < XBOX_MAX_CONTROLLERS && at < 0; i++)
+            if (!g_held[i].held)
+                at = i;
+        if (at < 0)
+            at = 0;
+        g_held[at].id = id;
+        g_held[at].held = 0;
+    }
+    g_held[at].held = down ? g_held[at].held | bit : g_held[at].held & ~bit;
+}
+
+/* A button or a trigger held on the first port's pad while the pads are the device in use: the mouse moving takes
+ * nothing from it. Moved with a bow drawn (a hand on the mouse, or a gyro mapped to it), it made the keyboard and mouse
+ * the device in use, the pad's buttons read as let go and the arrow flew (#375). A key or a mouse button still does. */
+static int pad_button_held(void)
+{
+    if (__atomic_load_n(&g_kbm_active, __ATOMIC_ACQUIRE) != 0)
+        return 0;
+    int id = g_pad_id[0];
+    for (int i = 0; i < XBOX_MAX_CONTROLLERS; i++)
+        if (id >= 0 && g_held[i].id == id)
+            return g_held[i].held != 0;
+    return 0;
 }
 
 static int SDLCALL pad_event_watch(void *unused, SDL_Event *ev)
@@ -532,6 +631,8 @@ static int SDLCALL pad_event_watch(void *unused, SDL_Event *ev)
     switch (ev->type) {
     case SDL_CONTROLLERDEVICEADDED:
     case SDL_CONTROLLERDEVICEREMOVED:
+        if (ev->type == SDL_CONTROLLERDEVICEREMOVED)
+            note_held((int)ev->cdevice.which, ~0u, 0);
         /* Not here: a watcher runs inside SDL's event pump, which holds the
          * joystick lock, while the game's thread may hold g_pad_lock waiting
          * for that lock (xbox_InputGetState) -- taking g_pad_lock here hung
@@ -554,14 +655,28 @@ static int SDLCALL pad_event_watch(void *unused, SDL_Event *ev)
     case SDL_MOUSEMOTION:
         __atomic_add_fetch(&g_mouse_dx, ev->motion.xrel, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_mouse_dy, ev->motion.yrel, __ATOMIC_RELAXED);
-        if (abs(ev->motion.xrel) + abs(ev->motion.yrel) > 3)   /* not a nudge of the desk */
+        __atomic_add_fetch(&g_take_dx, ev->motion.xrel, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_take_dy, ev->motion.yrel, __ATOMIC_RELAXED);
+        if (abs(ev->motion.xrel) + abs(ev->motion.yrel) > 3 && !pad_button_held())   /* not a nudge of the desk */
             set_kbm(1);
         break;
+    case SDL_CONTROLLERBUTTONUP:
+        note_held((int)ev->cbutton.which, 1u << (ev->cbutton.button & 31), 0);
+        break;
     case SDL_CONTROLLERBUTTONDOWN:
+        note_held((int)ev->cbutton.which, 1u << (ev->cbutton.button & 31), 1);
         set_kbm(0);
         __atomic_store_n(&g_pad_last, (int)ev->cbutton.which, __ATOMIC_RELEASE);
+        if (g_pad_id[0] != (int)ev->cbutton.which) {
+            __atomic_store_n(&g_promote_ms, ev->cbutton.timestamp, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_promote, (int)ev->cbutton.which, __ATOMIC_RELEASE);
+        } else
+            __atomic_store_n(&g_pad0_down_ms, ev->cbutton.timestamp, __ATOMIC_RELEASE);
         break;
     case SDL_CONTROLLERAXISMOTION:
+        if (ev->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || ev->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
+            note_held((int)ev->caxis.which, ev->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 1u << 30 : 1u << 31,
+                      ev->caxis.value > 30 << 7);   /* (30 of 255: about where the game takes it as pressed) */
         if (abs(ev->caxis.value) > 12000) {
             set_kbm(0);
             __atomic_store_n(&g_pad_last, (int)ev->caxis.which, __ATOMIC_RELEASE);
@@ -641,6 +756,16 @@ void xbox_InputMouseStick(float full, SHORT *x, SHORT *y)
     sy = sy > 1 ? 1 : sy < -1 ? -1 : sy;
     *x = (SHORT)(sx * 32767);
     *y = (SHORT)(sy * 32767);
+}
+
+/* The mouse's motion in counts since the last call (x right, y down), unfiltered: for a turn by the mouse itself
+ * rather than by a stick. */
+void xbox_InputMouseTake(int *dx, int *dy)
+{
+    *dx = __atomic_exchange_n(&g_take_dx, 0, __ATOMIC_RELAXED);
+    *dy = __atomic_exchange_n(&g_take_dy, 0, __ATOMIC_RELAXED);
+    if (!SDL_GetRelativeMouseMode())   /* the pointer not captured (NGB_NO_MOUSE_CAPTURE): its moves turn nothing */
+        *dx = *dy = 0;
 }
 
 /* Must run on the thread that pumps SDL events (the window's). */
@@ -760,14 +885,6 @@ __attribute__((weak)) void xbox_pad_remap(XBOX_INPUT_STATE *st, DWORD port)
     (void)st; (void)port;
 }
 
-/* The title may exchange the pad's physical buttons (LB<->LT, RB<->RT) before
- * anything reads them; weak: by default as they are. Not applied to raw reads
- * (the bindings' capture shows the physical buttons). */
-__attribute__((weak)) void ngb_pad_button_swap(XBOX_INPUT_STATE *st)
-{
-    (void)st;
-}
-
 static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int raw)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
@@ -838,7 +955,6 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int raw)
     pState->Gamepad.sThumbRY =
         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
     SDL_UnlockMutex(g_pad_lock);
-    if (!raw) ngb_pad_button_swap(pState);   /* the title's shoulder/trigger swap, if any */
     if (!raw) xbox_pad_remap(pState, dwPort);   /* the title's button bindings, if it has any */
     if (!raw && g_vpad && dwPort == 0) {         /* (the test pad's: what the title is handed, as it changes) */
         static unsigned last;
@@ -871,9 +987,6 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int raw)
 
 int xbox_InputControllerPresent(void)
 {
-#ifdef __ANDROID__
-    if (__atomic_load_n(&g_touch_enabled, __ATOMIC_ACQUIRE)) return 1;
-#endif
     for (int i = 0; i < XBOX_MAX_CONTROLLERS; i++)
         if (g_pads[i])
             return 1;
@@ -881,49 +994,106 @@ int xbox_InputControllerPresent(void)
 }
 
 #ifdef __ANDROID__
-/* The phone's own motor in place of the pad's two (src/android_haptic.c): with the on-screen pad there is no
- * SDL controller at all, and SDL's Android backend leaves a Bluetooth pad's rumble unimplemented, so both
- * cases end here. Weak: every other build has no phone to vibrate. */
-__attribute__((weak)) void ngb_android_haptic(unsigned left, unsigned right)
+/* A handheld's built-in controller (an AYN Thor's, #321) can have no motor of its own as Android reports it: its
+ * vibration is the device's own vibrator, which SDL offers as the haptic device "VIBRATOR_SERVICE". Player 1's
+ * rumble goes there when the controller cannot rumble, and when there is no controller at all: the touch controls
+ * are player 1 then (#328). The strength is the stronger motor's; on a vibrator
+ * without amplitude control any strength is full. */
+static SDL_Haptic *device_vibrator(void)
 {
-    (void)left;
-    (void)right;
+    static int tried;
+    static SDL_Haptic *h;
+    if (tried)
+        return h;
+    tried = 1;
+    if (!SDL_WasInit(SDL_INIT_HAPTIC) && SDL_InitSubSystem(SDL_INIT_HAPTIC) != 0)
+        return NULL;
+    for (int i = 0; i < SDL_NumHaptics() && !h; i++) {
+        const char *n = SDL_HapticName(i);
+        if (n && !strcmp(n, "VIBRATOR_SERVICE")) {
+            h = SDL_HapticOpen(i);
+            if (h && SDL_HapticRumbleInit(h) != 0) {
+                SDL_HapticClose(h);
+                h = NULL;
+            }
+        }
+    }
+    fprintf(stderr, "[INPUT] the device's vibrator: %s\n", h ? "for the touch controls or a controller without rumble" : "none");
+    return h;
+}
+
+static int s_vibrated;   /* the device's vibrator has been played (so a stop is ever needed) */
+static void device_rumble(WORD l, WORD r)
+{
+    static WORD last = 0;
+    static Uint32 at;
+    SDL_Haptic *h = device_vibrator();
+    WORD v = l > r ? l : r;
+    Uint32 now = SDL_GetTicks();
+    if (!h || (v == last && (v == 0 || now - at < 500)) || (v != last && v && now - at < 40))
+        return;                                        /* (stopped once; a change at most every 40 ms) */
+    static int rlog = -1;   /* NGB_RUMBLE_LOG=1: each strength sent to the device's vibrator */
+    if (rlog < 0)
+        rlog = getenv("NGB_RUMBLE_LOG") != NULL;
+    if (rlog && v != last)
+        fprintf(stderr, "[RUMBLE] device vibrator %u\n", (unsigned)v);
+    if (v) {
+        SDL_HapticRumblePlay(h, v / 65535.0f, 1000);
+        s_vibrated = 1;
+    }
+    else
+        SDL_HapticRumbleStop(h);
+    last = v;
+    at = now;
 }
 #endif
 
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
-    int taken = 0;
-
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
 
+    if (!g_pad_lock)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    SDL_LockMutex(g_pad_lock);
+    SDL_GameController *c = g_pads[dwPort];
+    /* SDL rumble needs a duration: 1 s, renewed every half second while the
+     * speeds stay the same. The title sends its motors' speeds every few
+     * milliseconds, changed or not, and each SDL call is a write to the
+     * controller (a fraction of a millisecond, under the lock the pad reads
+     * take too). */
 #ifdef __ANDROID__
-    ngb_android_haptic(pVibration->wLeftMotorSpeed, pVibration->wRightMotorSpeed);
-    taken = 1;
+    /* (no controller at all: the touch controls, #328 -- not a slot 0 left empty while another pad plays on) */
+    if (dwPort == 0 && (c ? !SDL_GameControllerHasRumble(c) : !xbox_InputControllerPresent())) {
+        device_rumble(pVibration->wLeftMotorSpeed, pVibration->wRightMotorSpeed);
+        SDL_UnlockMutex(g_pad_lock);
+        return ERROR_SUCCESS;
+    }
+    if (dwPort == 0 && s_vibrated)
+        device_rumble(0, 0);   /* (a controller that rumbles took over: the phone's stopped at once, not after its 1 s) */
 #endif
-
-    if (g_pad_lock) {
-        SDL_LockMutex(g_pad_lock);
-        SDL_GameController *c = g_pads[dwPort];
-        /* SDL rumble needs a duration; refresh for ~1s on each call (the game
-         * polls vibration continuously). */
-        if (c) {
+    if (c) {
+        static SDL_GameController *last_pad[XBOX_MAX_CONTROLLERS];
+        static WORD last_l[XBOX_MAX_CONTROLLERS], last_r[XBOX_MAX_CONTROLLERS];
+        static Uint32 last_at[XBOX_MAX_CONTROLLERS];
+        Uint32 now = SDL_GetTicks();
+        if (c != last_pad[dwPort] || pVibration->wLeftMotorSpeed != last_l[dwPort] ||
+            pVibration->wRightMotorSpeed != last_r[dwPort] || now - last_at[dwPort] >= 500) {
             SDL_GameControllerRumble(c, pVibration->wLeftMotorSpeed,
                                      pVibration->wRightMotorSpeed, 1000);
-            taken = 1;
+            last_pad[dwPort] = c;
+            last_l[dwPort] = pVibration->wLeftMotorSpeed;
+            last_r[dwPort] = pVibration->wRightMotorSpeed;
+            last_at[dwPort] = now;
         }
-        SDL_UnlockMutex(g_pad_lock);
     }
-    return taken ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+    SDL_UnlockMutex(g_pad_lock);
+    return c ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
-#ifdef __ANDROID__
-    if (dwPort == 0 && __atomic_load_n(&g_touch_enabled, __ATOMIC_ACQUIRE)) return TRUE;
-#endif
     return g_controller_connected[dwPort];
 }
 
@@ -932,11 +1102,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     (void)dwFlags;
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
         return ERROR_DEVICE_NOT_CONNECTED;
-    if (!g_pads[dwPort]
-#ifdef __ANDROID__
-            && !(dwPort == 0 && __atomic_load_n(&g_touch_enabled, __ATOMIC_ACQUIRE))
-#endif
-       )
+    if (!g_pads[dwPort])
         return ERROR_DEVICE_NOT_CONNECTED;
 
     memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));
@@ -950,17 +1116,9 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 
 DWORD xbox_InputGetState(DWORD port, XBOX_INPUT_STATE *state)
 {
-#ifdef __ANDROID__
-    return touch_merge(port, state, input_get_state(port, state, 0));
-#else
     return input_get_state(port, state, 0);
-#endif
 }
 DWORD xbox_InputGetStateRaw(DWORD port, XBOX_INPUT_STATE *state)
 {
-#ifdef __ANDROID__
-    return touch_merge(port, state, input_get_state(port, state, 1));
-#else
     return input_get_state(port, state, 1);
-#endif
 }

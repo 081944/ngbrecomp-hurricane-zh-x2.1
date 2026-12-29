@@ -3,6 +3,7 @@
 #ifndef NV2A_WINDOW_H
 #define NV2A_WINDOW_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -20,6 +21,16 @@ bool nv2a_window_pump(void);
 void nv2a_window_tick(void);
 /* Every SDL_Event also goes here (weak; define it to see input). */
 void nv2a_window_event_hook(const void *sdl_event);
+/* F11 / Alt+Enter changed the display mode (0 window, 1 fullscreen, 2 borderless), on the window's
+ * thread (weak): the menus' setting follows. */
+void nv2a_window_mode_changed(int mode);
+/* The game window, just made (weak): the host gives it its icon. */
+void nv2a_window_made(void *sdl_window);
+/* Mouse motions not the player's -- the window changed under a pointer at rest -- dropped before any
+ * watcher or the queue sees them (#281). nv2a_window_create installs it; another SDL window (a
+ * settings screen) can too, before it makes the window: installing empties SDL's event queue. A motion pushed by a test script with this id counts as the player's. */
+void nv2a_mouse_filter_install(void);
+#define NV2A_MOUSEID_SCRIPTED 0x5C51u
 
 /* A host overlay over the paused game (a settings menu). The presenter asks
  * nv2a_overlay_wanted() at every frame; once it says yes, the game is held
@@ -33,9 +44,19 @@ bool nv2a_overlay_frame(uint32_t *px, int w, int h, const uint32_t *backdrop);
 /* Settings the overlay can change; they take effect as it closes. aspect as
  * for nv2a_window_create; width/height 0 keep the size. */
 void nv2a_window_request(int width, int height, int fullscreen);
+/* The monitor (#197): 0 where the desktop puts the window, n the n-th display. Before nv2a_window_create, where
+ * it opens; after, it is moved there. Any thread. */
+void nv2a_window_set_monitor(int monitor);
+/* The displays (up to 8), as last read on the window's thread; their names. Any thread. */
+int nv2a_display_count(void);
+void nv2a_display_name(int i, char *out, size_t n);
+/* its name for a menu row: the maker said once, no company words */
+void nv2a_display_short_name(int i, char *out, size_t n);
 /* The window as it is now: 0 window, 1 fullscreen, 2 borderless (as nv2a_window_create), and its size
  * when windowed (left alone otherwise); -1 with no window. */
 int nv2a_window_mode(int *width, int *height);
+/* The picture's size in the window now (its swapchain's, in pixels); -1 before there is one. */
+int nv2a_window_extent(int *width, int *height);
 void nv2a_present_set_aspect(double aspect);
 /* Where the game's picture is in a window (drawable pixels) ww x wh. */
 void nv2a_present_picture_rect(int ww, int wh, int *x0, int *y0, int *dw, int *dh);

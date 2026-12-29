@@ -43,16 +43,20 @@ release** (NTSC-U, title ID `5443000D`) and checks for it.
 - Android (arm64), **experimental**, with Xbox 360 touch controls
 - Render resolution up to 10x, anisotropic filtering, MSAA, sharper shadows
 - 16:9, 16:10, 21:9 and 32:9 as well as 4:3: the 3D fills the screen, the HUD goes to the screen's
-  corners, optional HUD-free view, menus keep the game's own 16:19
+  corners, optional HUD-free view, menus keep the game's own 16:9
 - Keyboard and mouse with key prompts in the game, Xbox, PlayStation and Nintendo button prompts,
   rebindable controls for keyboard, mouse and controller (Ninpo and Wind Run on any two buttons),
   mouse support in the menus
-- Mods: replacement game files in a `mods` folder, without touching the installed game
+- Mods: replacement game files in a `mods` folder, without touching the installed game; texture packs (PNG
+  files in a `textures` folder; `NV2A_TEX_DUMP=<folder>` writes the game's textures to start from)
+- Saves that share a slot number (copied in by hand) no longer hide each other: the older ones are moved to a
+  `saves-not-shown` folder next to the saves, after a backup; nothing is deleted
 - Skippable intros, movies and cutscenes (an option), unlock-all options for difficulties and costumes, optional cheats
 - The arcade Ninja Gaiden on the Han's Bar cabinet and the main menu, recompiled as well
 - Sound mixed on the PC: positional 3D sound, the console's room reverb, and 5.1 surround on a 5.1 or
   7.1 output
 - Smooth frame pacing and low input latency; shaders prepared in the background
+- Frame Interpolation (experimental): higher frame rates while the game logic stays at 60 Hz
 
 ## Getting started
 
@@ -144,6 +148,14 @@ packages are signed ad hoc, without Developer ID signing or notarization.
 | Shader cache | `~/.cache/NinjaGaidenBlack` | `%LOCALAPPDATA%\NinjaGaidenBlack\shaders` | `~/Library/Application Support/NinjaGaidenBlack/cache/NinjaGaidenBlack/shaders` | `cache` in the folder above |
 | Log | the terminal, or `log.txt` beside the saves when started without one | `log.txt` beside the saves (or the console it was started from) | `log.txt` beside the saves | `log.txt` beside the saves |
 
+**Text language:** the game's text follows the system's language, Japanese on a Japanese system and English
+otherwise (the disc has only these two). `text_language = japanese` or `english` in `settings.ini` overrides it.
+
+**Options (`env.txt`):** a text file named `env.txt` beside the saves (the first row above), or next to the
+program, with one option a line (`NAME=value`), for the options that have no menu, like `NV2A_TEX_DUMP` for
+texture packs. Each one can also be set in the environment, which wins (and the one beside the saves wins over the
+one next to the program). The log says which files were read.
+
 **Portable mode:** with a file named `portable.txt` next to `NinjaGaidenBlack.exe` (or the AppImage or Mac app),
 all of these go into a `userdata` folder next to it instead. The first-run setup offers this as a
 checkbox. The folder must be writable, so not inside Program Files. Delete `portable.txt` to go back.
@@ -170,15 +182,19 @@ of the pause menu. Changes apply at once and are saved.
 </table>
 
 - **Graphics**: render resolution (1x–10x), texture filtering (the console's, or 2x–16x
-  anisotropic), anti-aliasing (MSAA), shadow resolution, Smoother Glow (a softer, fainter glow on
-  bright lights; off is the console's look), Lower Detail Under Load, Multithreaded Renderer (drawing on a
-  thread of its own, for slower CPUs; on by default on Android, off unless chosen on a PC)
-- **Display**: aspect ratio (4:3, 16:9, 16:10, 21:9, 32:9), window size, windowed / fullscreen /
-  borderless, V-Sync (Off, Mailbox, FIFO, Adaptive), frame-rate counter, the HUD on or off, skip the
+  anisotropic), anti-aliasing (MSAA), shadow resolution, Bloom (On, steady and even at any render
+  resolution; Off), Lower Detail Under Load, Multithreaded Renderer (drawing on a
+  thread of its own, for slower CPUs; on by default on Android, off unless chosen on a PC), Frame
+  Interpolation (experimental: pictures made between the game's 60 frames a second, for displays of 120 Hz
+  and up; Full Rate, Half Rate or 2x)
+- **Display**: aspect ratio (4:3, 16:9, 16:10, 21:9 which also fits phones from 18:9, 32:9), window size,
+  windowed / fullscreen / borderless, V-Sync (Off, Mailbox, FIFO, Adaptive), frame-rate counter, the HUD on
+  or off, HUD Style (Normal, or Compact: smaller and closer to the corners), HUD Aspect (Stretched like the
+  game's widescreen mode, or Corrected: the HUD in the shape it was drawn, where Stretched puts it), skip the
   warnings and intro movies
-- **Sound**: Positional Audio (3D sounds placed left and right: Mixed, the default, half the sound chip's
-  filters and half panned by direction, the easiest to place; Clear, by level only; Console, through the sound
-  chip's filters as on the Xbox, duller; Off, centred), Audio Output (Auto, Stereo
+- **Sound**: Positional Audio (3D sounds placed left and right: Console, the default, through the sound
+  chip's filters and its speaker crosstalk, as on the Xbox; Mixed, half the filters and half panned by direction;
+  Clear, by level only; Off, centred), Audio Output (Auto, Stereo
   or 5.1; Auto is 5.1 on a 5.1 or 7.1 output; a change needs a restart of the game)
 - **Gameplay** (each off unless chosen): the Quick Menu, an NG2-style d-pad menu for weapons, Ninpo
   and items, and whether the game pauses while it is open; **Intercept** (Black or Hurricane), the Hurricane
@@ -186,12 +202,15 @@ of the pause menu. Changes apply at once and are saved.
   Charging**, Ultimate Techniques charged only by absorbing essence, not by holding attack (#120); **Skip Any
   Cutscene**, Start skipping movies and in-game cutscenes not yet watched (#139); **Responsive Menus**, Start
   taken at once at the title, in a cutscene's opening wait and in the pause menu after equipping, where the game
-  ignores it for a while (#116)
-- **Cheats** (for the session only): infinite health, ninpo, essence, items, projectiles; golden scarabs; one
+  ignores it for a while (#116); **Bow Crosshair**, a dot where the arrow will land while aiming a bow in first
+  person, the game's own glow from an arrow's head (#228). The Talisman of Rebirth is equipped or unequipped on the
+  pause menu's Item page (unequipped, Ryu dies and keeps his talismans)
+- **Cheats** (for the session only; locked until "Do you want to use cheats?" is answered Yes in RECOMP SETTINGS,
+  and only then in the pause menu): infinite health, ninpo, essence, items, projectiles; golden scarabs; one
   hit kill (any hit that hurts an enemy or a boss kills it).
   Its **Unlocks** page: all difficulties from the start, all costumes, and the main menu's Missions (with every
   mission), Arcade Ninja Gaiden and Movie Theater without earning them (saved); All Weapons (every melee and
-  projectile weapon at its highest level), All Armlets (the armlets and bands) and All Scrolls (the Izuna Drop,
+  projectile weapon at Level 1 or at its highest level, the Plasma Saber in any costume), All Armlets (the armlets and bands) and All Scrolls (the Izuna Drop,
   Counter Attack and Guillotine Throw technique scrolls; the story's own can still be picked up while it is on),
   for the session: turned off, each takes back what it gave and puts back your own pickups; a save made while one
   is on keeps what it gave
@@ -238,12 +257,13 @@ flips the stick and mouse for the third-person camera, **Invert First-Person X**
 right; first-person up and down is the game's own Options → Controller Settings → 1st Person Camera
 Control. **Camera Sensitivity** (25%–300%) sets how fast the mouse, the right stick and the camera keys
 turn it; over 100% the camera turns faster than the game's own top speed (the third-person camera's
-left and right; its up and down stays the game's).
+left and right; its up and down stays the game's). Holding Start and Back (Select) is the game's own reset to
+the title screen; turn off **Start+Back Reset** (Controls) if another program uses that combination.
 
 With the **Quick Menu** on (RECOMP SETTINGS → Gameplay), Up and Down on the d-pad (or the Up / Down
 arrows, 1 / 2) open it on the melee weapons or the items, and Left and Right on the previous or next
 melee weapon; Up and Down then change category, Left and Right choose, A / Enter equips or uses, B /
-Escape closes. Its keys are in Controls.
+Escape closes. With Quick Menu Pause on, using an item leaves it open, so several can be used in a row. Its keys are in Controls.
 
 In the menus the mouse points and clicks, Esc goes back and Q / E switch the pause menu's tabs.
 With Skip Any Cutscene (Gameplay), movies and in-game cutscenes can be skipped with Start (or
@@ -321,6 +341,10 @@ How it works, and the details of every feature: [docs/TECHNICAL.md](docs/TECHNIC
 [docs/renderer.md](docs/renderer.md). How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md); the layout, tools
 and test rules, also for coding agents: [AGENTS.md](AGENTS.md).
 
+## Support
+
+If you'd like to support the project: [GitHub Sponsors](https://github.com/sponsors/gamboozino) or [ko-fi.com/gamboozino](https://ko-fi.com/gamboozino)
+
 ## Credits
 
 - [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by sp00nznet: the recompiler and Xbox
@@ -342,7 +366,8 @@ Code:
 
 - [akirahayabusa](https://github.com/akirahayabusa): the freeze in scenes with the sun (#40), folders
   with non-ASCII names on Windows (#41), the Difficulty Selection highlight (#42); and the Hurricane
-  patch (vb-zh x2.1), whose Intercept switch showed where Black had left the mechanic out (#109, #132)
+  patch (vb-zh x2.1), whose Intercept switch showed where Black had left the mechanic out (#109, #132);
+  his native port (ngb-pc-native-port) showed where the heat haze reads past its picture (#55)
 - [ManemanFTW](https://github.com/ManemanFTW) (Manuel Flores): the Windows start-up hang (#9) and the
   audio crackling on Windows (#34)
 - [HammerD72](https://github.com/HammerD72): the audio timing fix (#32); the two spots where the game

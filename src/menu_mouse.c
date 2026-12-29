@@ -18,8 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* When a menu last ran, in ms of CLOCK_MONOTONIC. */
+/* When a menu last ran, in ms of CLOCK_MONOTONIC; and the game's frame it ran in (ngb_menu_frame) */
 volatile uint64_t ngb_menu_ran_ms;
+static volatile uint32_t s_frames, s_menu_frame, s_menu_seen;
 
 static void menu_runner(void);
 static void menu_text(void);
@@ -33,7 +34,18 @@ void ngb_menu_mark(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     ngb_menu_ran_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    s_menu_frame = s_frames;
+    s_menu_seen = 1;
 }
+
+/* Each frame the game draws (Swap, src/cheats.c's ngb_frame_tick) */
+void ngb_menu_frame(void)
+{
+    s_frames++;
+}
+
+/* The game's frames so far (src/main_menu.c: the main menu back after another screen) */
+uint32_t ngb_game_frames(void) { return s_frames; }
 
 static uint64_t now_ms(void);
 static volatile uint64_t s_engine_ms;
@@ -126,6 +138,74 @@ static int text_log(void)
     return on;
 }
 
+/* A text struct's box as the game measures it (x, y, width, height), with `str` for its text. On a copy: the
+ * measurer writes to its struct. */
+static int measure(uint32_t st, uint32_t str, float r[4])
+{
+    if (!s_scratch && !(s_scratch = xbox_HeapAlloc(0x80, 16)))
+        return 0;
+    memcpy((void *)XBOX_PTR(s_scratch), (void *)XBOX_PTR(st), 0x60);
+    MEM32(s_scratch + 0x10) = str;
+    uint32_t sv_eax = eax, sv_ecx = ecx, sv_edx = edx, sv_ebx = ebx, sv_esi = esi,
+             sv_edi = edi, sv_esp = esp, sv_ebp = g_ebp, sv_seh = g_seh_ebp;
+    PUSH32(esp, s_scratch);
+    PUSH32(esp, s_scratch + 0x60);
+    PUSH32(esp, 0);
+    menu_text();
+    for (int i = 0; i < 4; i++)
+        r[i] = MEMF(s_scratch + 0x60 + 4 * i);
+    eax = sv_eax; ecx = sv_ecx; edx = sv_edx; ebx = sv_ebx; esi = sv_esi; edi = sv_edi;
+    esp = sv_esp; g_ebp = sv_ebp; g_seh_ebp = sv_seh;
+    return 1;
+}
+
+/* See menu_mouse.h. The cut texts are kept: a menu draws the same one every frame. Game thread. */
+void ngb_menu_text_cut(uint32_t st, float max)
+{
+    enum { KEPT = 8, LEN = 80 };
+    static struct { char from[LEN]; float max; uint32_t va; } kept[KEPT];
+    static unsigned next;
+    uint32_t str = MEM32(st + 0x10);
+    float r[4];
+    char from[LEN];
+    size_t n = 0;
+    if (!str || MEM32(st + 0x38) >= 3 || !measure(st, str, r) || !(r[2] > max))
+        return;
+    while (n < LEN - 1 && (from[n] = (char)MEM8(str + (uint32_t)n)))
+        n++;
+    from[n] = 0;
+    for (int i = 0; i < KEPT; i++)
+        if (kept[i].va && kept[i].max == max && !strcmp(kept[i].from, from)) {
+            MEM32(st + 0x10) = kept[i].va;
+            return;
+        }
+    unsigned k = next++ % KEPT;
+    if (!kept[k].va && !(kept[k].va = xbox_HeapAlloc(LEN + 4, 4)))
+        return;
+    memcpy(kept[k].from, from, sizeof from);
+    kept[k].max = max;
+    char *to = (char *)XBOX_PTR(kept[k].va);
+    do {
+        if (n) n--;
+        {   /* Hurricane x2.1: its Chinese is Shift-JIS, two bytes a character -- not cut through one */
+            size_t i = 0;
+            while (i < n) {
+                unsigned char c = (unsigned char)from[i];
+                size_t step = (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC) ? 2 : 1;
+                if (i + step > n)
+                    break;
+                i += step;
+            }
+            n = i;
+        }
+        while (n && (from[n - 1] == ' ' || from[n - 1] == '.'))   /* (no space before the dots, nor more than three) */
+            n--;
+        memcpy(to, from, n);
+        memcpy(to + n, "...", 4);
+    } while (n && measure(st, kept[k].va, r) && r[2] > max);
+    MEM32(st + 0x10) = kept[k].va;
+}
+
 static void record_text(uint32_t st, uint32_t caller)
 {
     uint32_t str = MEM32(st + 0x10);
@@ -134,20 +214,10 @@ static void record_text(uint32_t st, uint32_t caller)
             fprintf(stderr, "[TEXTLOG] %08X skipped: str %08X f%u\n", caller, str, MEM32(st + 0x38));
         return;
     }
-    if (!s_scratch && !(s_scratch = xbox_HeapAlloc(0x80, 16)))
+    float r[4];
+    if (!measure(st, str, r))
         return;
-    /* Measure on a copy: the measurer writes to its struct. */
-    memcpy((void *)XBOX_PTR(s_scratch), (void *)XBOX_PTR(st), 0x60);
-    uint32_t sv_eax = eax, sv_ecx = ecx, sv_edx = edx, sv_ebx = ebx, sv_esi = esi,
-             sv_edi = edi, sv_esp = esp, sv_ebp = g_ebp, sv_seh = g_seh_ebp;
-    PUSH32(esp, s_scratch);
-    PUSH32(esp, s_scratch + 0x60);
-    PUSH32(esp, 0);
-    menu_text();
-    float rx = MEMF(s_scratch + 0x60), ry = MEMF(s_scratch + 0x64);
-    float rw = MEMF(s_scratch + 0x68), rh = MEMF(s_scratch + 0x6C);
-    eax = sv_eax; ecx = sv_ecx; edx = sv_edx; ebx = sv_ebx; esi = sv_esi; edi = sv_edi;
-    esp = sv_esp; g_ebp = sv_ebp; g_seh_ebp = sv_seh;
+    float rx = r[0], ry = r[1], rw = r[2], rh = r[3];
     if (!(rw > 0 && rh > 0) || rw > 720 || rh > 200) {
         if (text_log())
         {
@@ -274,6 +344,16 @@ int ngb_menu_up(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
     return now - ngb_menu_ran_ms < 150;
+}
+
+/* For the controls (the bindings, the keyboard, Esc): one ran in this frame or the two before, by the game's
+ * frames -- not 150 ms, after a message box (an item from a chest) the pad went to the game as it is that long
+ * and a rebound button did its default (L1 bound to Block opened the map, #218); and not by time, a slow frame
+ * inside a menu (a shader built, a save written) does not give the menu play's controls */
+int ngb_menu_up_controls(void)
+{
+    uint32_t at = s_menu_frame;   /* (first: Esc asks from the window's thread, as Swap runs) */
+    return s_menu_seen && (int32_t)(s_frames - at) <= 2;
 }
 
 /**

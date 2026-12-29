@@ -13,7 +13,7 @@
 #
 # Needs: the Android SDK (ANDROID_HOME, default ~/Android/Sdk) with an NDK, build-tools and a platform, a JDK,
 # cmake, ninja, curl, git, python3 (with venv: Mesa's build tools go into one there), bison, flex. The
-# recompiled code must already be generated (tools/pipeline.sh).
+# recompiled code must already be generated (tools/pipeline.sh; the arcade's, tools/pipeline_trilogy.sh [tomoe]).
 set -euo pipefail
 trap 'echo "Failed: see the logs in ${out:-build/android-release} and ${deps:-build/android-deps}." >&2' ERR
 
@@ -29,7 +29,7 @@ abi=arm64-v8a
 api=29   # thread-local guest registers need the ELF TLS that Android 10 brought
 sdl=2.32.10
 glslang=16.0.0
-mesa=26.2.6
+mesa=${NGB_MESA:-26.3.0}   # (NGB_MESA=version: a test build with another Turnip)
 adrenotools=8fae8ce   # (github.com/bylaws/libadrenotools)
 
 [ -f "$ndk/build/cmake/android.toolchain.cmake" ] || { echo "No Android NDK: set ANDROID_NDK_HOME." >&2; exit 1; }
@@ -150,9 +150,19 @@ fi
 # The game
 android_cmake "$repo" "$out/build" -DCMAKE_FIND_ROOT_PATH="$prefix" -DCMAKE_PREFIX_PATH="$prefix" \
     -DXBOXRECOMP_DIR="$(cd "${XBOXRECOMP_DIR:-$repo/xboxrecomp}" && pwd)" >"$out/configure.log"
-ninja -C "$out/build" -j"${JOBS:-$(nproc)}" ninja_gaiden_black >"$out/build.log"
+# the arcade's programs, libtrilogy.so and libtomoe.so, when their code has been generated (tools/pipeline_trilogy.sh)
+arcade=()
+for a in trilogy tomoe; do
+    if [ -n "$(ls "$repo"/src/recomp/gen_$a/*.c 2>/dev/null)" ]; then
+        arcade+=(ninja_$a)
+    else
+        arg=; [ $a = tomoe ] && arg=" tomoe"
+        echo "Warning: no src/recomp/gen_$a (tools/pipeline_trilogy.sh$arg): lib$a.so left out of the APK." >&2
+    fi
+done
+ninja -C "$out/build" -j"${JOBS:-$(nproc)}" ninja_gaiden_black "${arcade[@]}" >"$out/build.log"
 
-# The APK: SDL's Java side and our activity, the manifest, the two libraries
+# The APK: SDL's Java side and our activities, the manifest, the libraries
 apk=$out/apk
 # (clear the previous staging with find: a regenerable build directory, and
 # the bulk rm of the same paths each run trips safe-delete confirmations)
@@ -171,8 +181,8 @@ apksigner=$tools/apksigner; [ -x "$apksigner" ] || apksigner=$apksigner.bat
 lic=$apk/assets/licenses
 mkdir -p "$lic"
 toolkit=$(cd "${XBOXRECOMP_DIR:-$repo/xboxrecomp}" && pwd)
-cp "$repo/LICENSE" "$repo/THIRD_PARTY.md" "$repo"/assets/fonts/OFL-*.txt "$repo/assets/prompts/License-Xelu.txt" \
-   "$repo/assets/touch/License-Kenney.txt" "$lic/"
+cp "$repo/LICENSE" "$repo/THIRD_PARTY.md" "$repo"/assets/fonts/OFL-*.txt \
+   "$repo/assets/touch/License-Kenney.txt" "$repo/src/LICENSE-Pillow.txt" "$lic/"
 cp "$repo/src/d3d/NOTICE" "$lic/NOTICE-renderer.txt"
 cp "$toolkit/LICENSE" "$lic/LICENSE-xboxrecomp.txt"
 cp "$toolkit/NOTICE" "$lic/NOTICE-xboxrecomp.txt"
@@ -186,6 +196,9 @@ cp "$deps/src/mesa-$mesa/docs/license.rst" "$lic/LICENSE-Mesa-Turnip.txt"
 cp "$apk/dex/classes.dex" "$apk/root/"
 ndkbin=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin)
 "$ndkbin/llvm-strip" -o "$apk/root/lib/$abi/libmain.so" "$out/build/libmain.so"
+for lib in libtrilogy libtomoe; do
+    [ ! -f "$out/build/$lib.so" ] || "$ndkbin/llvm-strip" -o "$apk/root/lib/$abi/$lib.so" "$out/build/$lib.so"
+done
 cp "$prefix/lib/libSDL2.so" "$apk/root/lib/$abi/"
 for lib in libhook_impl libmain_hook; do   # (libadrenotools' hooks: the two the driver loading uses)
     cp "$prefix/lib/$lib.so" "$apk/root/lib/$abi/"

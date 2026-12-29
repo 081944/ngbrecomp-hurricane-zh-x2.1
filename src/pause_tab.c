@@ -32,128 +32,125 @@
  * plate not where it was, or not in a format read here -- the menu is the
  * game's own, six tabs.
  */
-#define RECOMP_GENERATED_CODE
-#include "recomp_funcs.h"
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "xbox_memory_layout.h"   /* xbox_HeapAlloc, xbox_ContiguousAlloc */
+#define STBTT_ifloor(x) ngb_ifloor(x)
+#define STBTT_iceil(x) ngb_iceil(x)
 #include "hurricane_zh.h"          /* Hurricane x2.1: the text in Chinese */
-#include "launcher.h"                 /* ngb_vsync_name, ngb_vsync_step */
-
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "stb_truetype.h"
-
-extern const unsigned char ngb_font_tab[], ngb_font_body[], ngb_font_label[];
-extern const unsigned int ngb_font_tab_len, ngb_font_body_len;
-
-int ngb_pc_setting(int which);
-int ngb_settings_size_count(int aspect);              /* src/launcher.c */
-void ngb_settings_size_at(int aspect, int i, int *w, int *h);   /* src/launcher.c */
-void ngb_pc_set_setting(int which, int value);
-
-#define PT_TAB      5             /* the tab's row: before Exit, which is 6 then */
-#define PT_SPRITE   0x7F00        /* our sprite ids: plate, glow, page */
-#define PT_TEX      0x516         /* our texture numbers (the game's end at 0x515) */
-#define PT_N        3
-#define DLG_SPRITE  (PT_SPRITE + 8)   /* the Are you sure? box: anywhere, not only the pause menu */
-#define DLG_TEX     (PT_TEX + 8)
+#include "bc7.h"
+#include "pause_tab_internal.h"
+#include "texpack.h"
+/* xboxrecomp nv2a_window.h (not on this target's include path): the displays, for the Monitor row (#197) */
+int nv2a_display_count(void);
+void nv2a_display_name(int i, char *out, size_t n);
+void nv2a_display_short_name(int i, char *out, size_t n);
 
 #define MENU_TABLES 0x42A280      /* the menu engine's pages, by menu */
 #define PAUSE_PAGES 0x428E78      /* the pause menu's */
 #define EXIT_PLATE  0x177         /* the Exit tab's plate sprite */
 
-#define PAGE_W 450                /* the page, in the menu's 720x480: right */
-#define PAGE_H 450                /* of the blade, under the tab row (only */
-#define PAGE_X 250                /* its top 280 used) */
-#define PAGE_Y 118
-#define PAGE_TW 1024              /* its texture */
-#define PAGE_TH 1024
+
 
 /* ---------- the settings ---------- */
 
-/* The settings, numbered as ngb_pc_setting has them. */
-enum { S_RENDER, S_TEXTURE, S_SHADOW, S_DISPLAY, S_VSYNC, S_FPS, S_WINDOW, S_ASPECT,
-       S_SKIP, S_LAUNCHER, S_MSAA, S_HEALTH, S_NINPO, S_ESSENCE, S_ALLDIFF, S_SCARABS, S_ALLCOST, S_EXTRACOST,
-       S_GLOW, S_QUICKFREEZE, S_QUICKSCALE, S_INFITEMS, S_INFAMMO, S_POSAUDIO, S_HUD, S_AUDIOOUT,
-       S_MISSIONS, S_ARCADE, S_MOVIES, S_LOADDETAIL, S_RTHREAD,
-       S_UNUSED31,                /* upstream's Intercept (#109), left out: x2.1 has its own; kept so the numbers stay ngb_pc_setting's */
-       S_ALLWEAP,
-       S_ESSCHARGE, S_CUTSKIP, S_UNUSED35 /* (the GPU driver was) */, S_RESPONSIVE, S_ALLARM, S_ALLSCROLL,
-       S_ONEHIT, S_UNLOCKS,                 /* not a setting: Cheats' row opening the Unlocks page */
-       S_GPUDRV,                            /* Android only: src/android_gpu.c */
-       S_COUNT };
+/* The settings, aliased from settings_def.h (plus page-local actions). */
+enum {
+    S_RENDER      = NGB_SET_RENDER,
+    S_TEXTURE     = NGB_SET_TEXTURE,
+    S_SHADOW      = NGB_SET_SHADOW,
+    S_DISPLAY     = NGB_SET_DISPLAY,
+    S_VSYNC       = NGB_SET_VSYNC,
+    S_FPS         = NGB_SET_FPS,
+    S_WINDOW      = NGB_SET_WINDOW,
+    S_ASPECT      = NGB_SET_ASPECT,
+    S_SKIP        = NGB_SET_SKIP,
+    S_LAUNCHER    = NGB_SET_LAUNCHER,
+    S_MSAA        = NGB_SET_MSAA,
+    S_HEALTH      = NGB_SET_HEALTH,
+    S_NINPO       = NGB_SET_NINPO,
+    S_ESSENCE     = NGB_SET_ESSENCE,
+    S_ALLDIFF     = NGB_SET_ALLDIFF,
+    S_SCARABS     = NGB_SET_SCARABS,
+    S_ALLCOST     = NGB_SET_ALLCOST,
+    S_EXTRACOST   = NGB_SET_EXTRACOST,
+    S_GLOW        = NGB_SET_GLOW,
+    S_QUICKFREEZE = NGB_SET_QUICKFREEZE,
+    S_QUICKSCALE  = NGB_SET_QUICKSCALE,
+    S_INFITEMS    = NGB_SET_INFITEMS,
+    S_INFAMMO     = NGB_SET_INFAMMO,
+    S_POSAUDIO    = NGB_SET_POSAUDIO,
+    S_HUD         = NGB_SET_HUD,
+    S_AUDIOOUT    = NGB_SET_AUDIOOUT,
+    S_MISSIONS    = NGB_SET_MISSIONS,
+    S_ARCADE      = NGB_SET_ARCADE,
+    S_MOVIES      = NGB_SET_MOVIES,
+    S_LOADDETAIL  = NGB_SET_LOADDETAIL,
+    S_RTHREAD     = NGB_SET_RTHREAD,
+    S_INTERCEPT   = NGB_SET_INTERCEPT,
+    S_ALLWEAP     = NGB_SET_ALLWEAP,
+    S_ESSCHARGE   = NGB_SET_ESSCHARGE,
+    S_CUTSKIP     = NGB_SET_CUTSKIP,
+    S_GPUDRV      = NGB_SET_GPUDRV,
+    S_RESPONSIVE  = NGB_SET_RESPONSIVE,
+    S_ALLARM      = NGB_SET_ALLARM,
+    S_ALLSCROLL   = NGB_SET_ALLSCROLL,
+    S_ONEHIT      = NGB_SET_ONEHIT,
+    S_INSTANT     = NGB_SET_INSTANT,
+    S_HUDSTYLE    = NGB_SET_HUDSTYLE,
+    S_HUDASPECT   = NGB_SET_HUDASPECT,
+    S_TALISMAN    = NGB_SET_TALISMAN,
+    S_CROSSHAIR   = NGB_SET_CROSSHAIR,
+    S_INTERP      = NGB_SET_INTERP,
+    S_UNUSED46    = NGB_SET_CHEATS_UNLOCKED,
+    S_SHURIKEN    = NGB_SET_SHURIKEN,
+    S_FOV         = NGB_SET_FOV,
+    S_BOSSNAMES   = NGB_SET_BOSSNAMES,
+    S_MENUASPECT  = NGB_SET_MENUASPECT,
+    S_SKIPDEATH   = NGB_SET_SKIPDEATH,
+    S_AUTOCHAPTER = NGB_SET_AUTOCHAPTER,
+    S_AUTOGUARD   = NGB_SET_AUTOGUARD,
+    S_KEEP60      = NGB_SET_KEEP60,
+    S_MUSICVOL    = NGB_SET_MUSICVOL,
+    S_SEVOL       = NGB_SET_SEVOL,
+    S_VOICEVOL    = NGB_SET_VOICEVOL,
+    S_TEXPACK     = NGB_SET_TEXPACK,
+    S_MONITOR     = NGB_SET_MONITOR,
+    S_FRAMERATE   = NGB_SET_FRAMERATE,
+    S_VFRLIMIT    = NGB_SET_VFRLIMIT,
+    S_MENURES     = NGB_SET_MENURES,
+    S_BUTTONRES   = NGB_SET_BUTTONRES,
+    S_DEFAULTS    = NGB_SET_COUNT,
+    S_LOCKCHEATS,            /* not settings: a page's Default Settings, Cheats' Lock Cheats (A only) */
+    S_COUNT
+};
+#define IS_ACTION(s) ((s) == S_DEFAULTS || (s) == S_LOCKCHEATS)
+#define IS_VOL(s) ((s) >= S_MUSICVOL && (s) <= S_VOICEVOL)
 _Static_assert(S_RTHREAD == 30 && S_ALLWEAP == 32 && S_ESSCHARGE == 33 && S_CUTSKIP == 34 && S_RESPONSIVE == 36 &&
-               S_UNLOCKS == 40 && S_GPUDRV == 41,
+               S_ONEHIT == 39 && S_HUDSTYLE == 41 && S_HUDASPECT == 42 && S_TALISMAN == 43 && S_CROSSHAIR == 44 &&
+               S_INTERP == 45 && S_SHURIKEN == 47 && S_FOV == 51 && S_MENUASPECT == 53 && S_MUSICVOL == 60,
                "the S_ numbers are ngb_pc_setting's (src/ingame_menu.c)");
 
 static const char *const s_label[S_COUNT] = {
-    "Render Resolution", "Anisotropic Filtering", "Shadow Resolution",
-    "Display", "V-Sync", "FPS Counter", "Window Size", "Aspect Ratio",
-    "Skip Intros", "Settings at Startup", "Anti-Aliasing (MSAA)",
-    "Infinite Health", "Infinite Ninpo", "Infinite Essence", "All Difficulties",
-    "Golden Scarabs", "All Costumes", "Extra Costume", "Smoother Glow", "Quick Menu Pause",
-    "Quick Menu", "Infinite Items", "Infinite Projectiles", "Positional Audio", "HUD",
-    "Audio Output", "Missions", "Arcade Ninja Gaiden", "Movie Theater", "Lower Detail Under Load",
-    "Multithreaded Renderer", "", "All Weapons", "Essence-Only Charging", "Skip Any Cutscene", "",
-    "Responsive Menus", "All Armlets", "All Scrolls",
-    "One Hit Kill", "Unlocks",
-    "GPU Driver",
+#define NGB_X_LABEL(id, label, help) [id] = label,
+    NGB_SETTINGS_MENU_TABLE(NGB_X_LABEL)
+#undef NGB_X_LABEL
+    [S_DEFAULTS] = "Default Settings",
+    [S_LOCKCHEATS] = "Lock Cheats",
 };
 static const char *const s_help[S_COUNT] = {
-    "Draws the game at a multiple of the console's resolution.",
-    "Keeps textures sharp at an angle. Off: the console's filtering.",
-    "The detail of the characters' shadows; 1x is the console's.",
-    "A window, the whole screen, or a window without a frame.",
-    "No tearing. Mailbox: least delay. FIFO: steadiest. Adaptive: a late frame goes at once.",
-    "Frames per second, in the corner of the screen.",
-    "The size of the window when not full screen.",
-    "The shape of the picture and the window sizes offered.",
-    "Starts at the title screen. From the next start.",
-    "The settings screen before the game. From the next start.",
-    "Smooths the edges of the 3D: 2x to 8x samples a pixel.",
-    "Ryu's health stays full. For this session only.",
-    "Ninpo is always ready. For this session only.",
-    "As much essence as can be held. For this session only.",
-    "Every difficulty at New Game, Ninja Dog to Master Ninja.",
-    "All 50: Muramasa gives every reward. For this session only.",
-    "Every costume at the Costume Selection, and three it never offers.",
-    "Costumes in the game it never offers. From the next area.",
-    "A softer, fainter glow on bright lights. Off: the console's.",
-    "The game pauses while the quick menu is open (once Ryu's action ends).",
-    "A d-pad menu of weapons, Ninpo and items (Up and Down open it), at this size.",
-    "Healing items, the Talisman of Rebirth and the jewels (Demon Seal, Life of the Gods, Spirit of the Devils...)\nare not used up. For this session only.",
-    "Shuriken, smoke bombs, arrows and spears are not used up. For this session only.",
-    "Sounds placed left and right. Clear: by level only. Console: as the Xbox, duller. Mixed: between the two.",
-    "The health and Ninpo bar, weapons and the rest drawn over play. Off: a clear screen.",
-    "Speakers. Auto: 5.1 when the output device has 5.1 or 7.1 channels, else stereo. Needs a restart of the game.",
-    "MISSIONS in the main menu without earning it.",
-    "ARCADE NINJA GAIDEN in the main menu without earning it.",
-    "MOVIE THEATER in the main menu without earning it.",
-    "Eases off detail when busy, as on the Xbox; Ryu's shadow may flicker.",
-    "Drawing on a thread of its own, for slower CPUs. May have bugs. Needs restart.",
-    "",
-    "Every weapon, at its highest level. Turned off, they are taken back.",
-    "Holding attack no longer charges an Ultimate Technique: only absorbing essence does.",
-    "Start skips any movie or in-game cutscene, watched before or not. Off: as on the Xbox.",
-    "",
-    "Start at the title, in a cutscene's opening wait and after equipping in the pause menu works at once.",
-    "Every armlet and band. Turned off, they are taken back.",
-    "The Izuna Drop, Counter Attack and Guillotine Throw scrolls. Turned off, they are taken back.",
-    "Any hit that hurts an enemy or a boss kills it. For this session only.",
-    "Difficulties, costumes and the main menu's extras (saved); weapons, armlets and scrolls (this session).",
-    "Auto: Turnip only on a phone whose own driver lacks what the renderer needs. System: the phone's own. Turnip: Mesa's, built into the app. Needs restart.",
+#define NGB_X_HELP(id, label, help) [id] = help,
+    NGB_SETTINGS_MENU_TABLE(NGB_X_HELP)
+#undef NGB_X_HELP
+    [S_DEFAULTS] = "Every setting on this page as it was at the first start.",
+    [S_LOCKCHEATS] = "Turns every cheat and unlock off, and hides Cheats until \"Do you want to use cheats?\" "
+                     "in RECOMP SETTINGS is answered Yes again.",
 };
 
 /* The categories: the strip's words, their rows. */
 #define CATS 6
-#define CAT_ROWS 10
+#define CAT_ROWS 19
 #define CAT_CTL 5                 /* Controls: the bindings' list (src/bindings.c), not settings */
 #define CAT_CHEAT 4
-#define CAT_UNL CATS              /* Unlocks: a page of Cheats' (its row S_UNLOCKS), not on the strip */
 /* Gameplay: optional changes to how the game plays (off unless chosen; docs/quick-menu.md) */
 static const char *const s_cat_name[CATS] = { "Graphics", "Display", "Sound", "Gameplay", "Cheats", "Controls" };
 /* Hurricane x2.1: the strip's word in Chinese when the game's text is */
@@ -162,42 +159,90 @@ static const char *cat_name(int c)
     const char *z = ngb_zh_ctx("cat", s_cat_name[c]);
     return z ? z : s_cat_name[c];
 }
-static const signed char s_cat_rows[CATS + 1][CAT_ROWS] = {
-#ifdef __ANDROID__   /* (the GPU driver: Adreno phones, src/android_gpu.c) */
-    { S_RENDER, S_TEXTURE, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, S_GPUDRV, -1 },
+static signed char s_cat_rows[CATS][CAT_ROWS] = {   /* (GPU Driver taken out where not offered: ngb_pause_tab_init) */
+#ifdef __ANDROID__
+    { S_RENDER, S_TEXTURE, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, S_GPUDRV, S_TEXPACK, S_MENURES, S_BUTTONRES, S_DEFAULTS, -1 },
 #else
-    { S_RENDER, S_TEXTURE, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, -1 },   /* -1 ends a page shorter than CAT_ROWS */
+    { S_RENDER, S_TEXTURE, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, S_TEXPACK, S_MENURES, S_BUTTONRES, S_DEFAULTS, -1 },   /* -1 ends a page shorter than CAT_ROWS */
 #endif
-    { S_ASPECT, S_WINDOW, S_DISPLAY, S_VSYNC, S_FPS, S_HUD, S_SKIP, -1 },
-    { S_POSAUDIO, S_AUDIOOUT, -1 },
-    { S_QUICKSCALE, S_QUICKFREEZE, S_ESSCHARGE, S_CUTSKIP, S_RESPONSIVE, -1 },
-    { S_HEALTH, S_NINPO, S_ESSENCE, S_SCARABS, S_INFITEMS, S_INFAMMO, S_ONEHIT, S_UNLOCKS, -1 },
+#ifdef __ANDROID__   /* (no Monitor: the phone's one screen) */
+    { S_ASPECT, S_WINDOW, S_DISPLAY, S_VSYNC, S_FRAMERATE, S_VFRLIMIT, S_INTERP, S_KEEP60, S_FOV, S_FPS, S_HUD, S_HUDSTYLE, S_HUDASPECT, S_MENUASPECT,
+      S_SKIP, S_DEFAULTS, -1 },   /* (Boss Names: not yet) */
+#else
+    { S_ASPECT, S_WINDOW, S_DISPLAY, S_MONITOR, S_VSYNC, S_FRAMERATE, S_VFRLIMIT, S_INTERP, S_KEEP60, S_FOV, S_FPS, S_HUD,
+      S_HUDSTYLE, S_HUDASPECT, S_MENUASPECT, S_SKIP, S_DEFAULTS, -1 },
+#endif
+    { S_MUSICVOL, S_SEVOL, S_VOICEVOL, S_POSAUDIO, S_AUDIOOUT, S_DEFAULTS, -1 },
+    /* (x2.1: no Intercept, Bow Crosshair, Talisman of Rebirth -- its own) */
+    { S_QUICKSCALE, S_QUICKFREEZE, S_ESSCHARGE, S_CUTSKIP, S_RESPONSIVE, S_SHURIKEN,
+      S_SKIPDEATH, S_AUTOCHAPTER, S_DEFAULTS, -1 },
+    /* (the unlocks on Cheats' own page, which scrolls: no page of their own) */
+    { S_HEALTH, S_NINPO, S_ESSENCE, S_SCARABS, S_INFITEMS, S_INFAMMO, S_ONEHIT, S_AUTOGUARD, S_INSTANT,
+      S_ALLDIFF, S_ALLCOST, S_MISSIONS, S_ARCADE, S_MOVIES, S_ALLWEAP, S_ALLARM, S_ALLSCROLL, S_DEFAULTS, -1 },   /* (Lock Cheats: RECOMP SETTINGS' only) */
     { -1 },
-    { S_ALLDIFF, S_ALLCOST, S_MISSIONS, S_ARCADE, S_MOVIES, S_ALLWEAP, S_ALLARM, S_ALLSCROLL, -1 },
 };
 
-#include "bindings.h"
-#include "input/xinput_xbox.h"   /* (XBOX_BUTTON_*: the buttons the prompts picture) */
-/* Hurricane: no Invert Camera / Invert First-Person / Start in Third Person rows -- x2.1 has its own camera option
- * (控制器设置 > 视角设定, localization docs/18) and starts every load in the third-person camera, which these would
- * invert or change again (user 2026-10-17, 2026-10-22): the actions, Camera Sensitivity (#67), Button Prompts (#113), Default Controls */
-#define CTL_INVX (-2)
-#define CTL_INVY (-3)
-#define CTL_START (-5)
-#define CTL_MOUSE A_COUNT         /* Camera Sensitivity: a value, Left / Right (#67) */
-#define CTL_PROMPTS (A_COUNT + 1) /* Button Prompts: Auto, Xbox, PlayStation, Nintendo, PC (#113, #170) */
-#define CTL_SWAP0 (A_COUNT + 2)   /* Swap LB and LT: the pad's shoulders for its triggers */
-#define CTL_SWAP1 (A_COUNT + 3)   /* Swap RB and RT */
-#define CTL_SWAP2 (A_COUNT + 4)   /* Swap A and B: the pad's face buttons */
-#define CTL_SWAP3 (A_COUNT + 5)   /* Swap X and Y */
-#define CTL_DEF  (A_COUNT + 6)
-#define CTL_ROWS (A_COUNT + 7)
-static int ctl_swap_which(int r) { return r >= CTL_SWAP0 && r <= CTL_SWAP3 ? r - CTL_SWAP0 : -1; }
-#define CTL_TOGGLE(r) ((void)(r), 0)
-static const char *const s_ctl_toggle_name[4] = { "", "", "", "" };
-static const char *const s_ctl_toggle_help[4] = { "", "", "", "" };
-static int ctl_toggle_get(int r) { (void)r; return 0; }
-static void ctl_toggle_flip(int r) { (void)r; }
+/* The list's rows: first the settings (#274: below the actions they went unseen), the camera's together, then the
+ * actions, from CTL_BIND0 (action = row - CTL_BIND0), then Default Controls. Hurricane: no Invert Camera X / Y, Invert
+ * First-Person X, Start in Third Person -- x2.1 has its own camera option (控制器设置 > 视角设定, localization docs/18)
+ * and starts every load in the third-person camera, which these would invert or change again (user 2026-10-17,
+ * 2026-10-22). Those four sit before row 0 (CTL_INVX -4), so the toggle tables keep upstream's indexes; shown: D-Pad
+ * Camera While Charging (#150, user 2026-11-30), Camera Sensitivity (#67), Start+Back Reset (#195, kept by the user
+ * 2026-11-09), Mouse Aims the Bow (#218) and Right Stick Aims the Bow (#140) after the sensitivity, Button Prompts
+ * (#113), Button Resolution. The order settings-first: user 2026-11-25. */
+#define CTL_INVX (-4)             /* (the four camera rows: not shown; row 0 is the fifth toggle, D-Pad Camera) */
+#define CTL_MOUSE 1               /* Camera Sensitivity: a value, Left / Right (#67); 0 is D-Pad Camera While Charging (#150) */
+#define CTL_BOWAIM 2              /* Mouse Aims the Bow (#218): an On/Off row, settings.ini's (src/camera.c) */
+#define CTL_STICKAIM 3            /* Right Stick Aims the Bow (#140): an On/Off row, settings.ini's (src/camera.c) */
+#define CTL_RESET 4               /* Start+Back Reset (#195): an On/Off row after the camera's */
+#define CTL_PROMPTS 5             /* Button Prompts: Auto, Xbox, PlayStation, Nintendo, PC (#113, #170) */
+#define CTL_RES 6                 /* Button Resolution: Original, High (src/bindings.c) */
+#define CTL_BIND0 7               /* the first action's row */
+#define CTL_DEF  (CTL_BIND0 + A_COUNT)
+#define CTL_ROWS (CTL_DEF + 1)
+#define CTL_IS_BIND(r) ((r) >= CTL_BIND0 && (r) < CTL_DEF)
+/* (Hurricane: the four hidden camera rows are never a row -- before row 0, where -1 is "on the strip": only D-Pad
+ * Camera, row 0, of the five. Counting them made the strip show Start in Third Person's help.) */
+#define CTL_TOGGLE(r) ((r) == CTL_INVX + 4 || (r) == CTL_RESET || (r) == CTL_BOWAIM || (r) == CTL_STICKAIM)
+#define CTL_TOGGLE_K(r) ((r) == CTL_RESET ? 5 : (r) == CTL_BOWAIM ? 6 : (r) == CTL_STICKAIM ? 7 : (r) - CTL_INVX)   /* (its place in the two lists below) */
+static const char *const s_ctl_toggle_name[8] = {
+    "Invert Camera X", "Invert Camera Y", "Invert First-Person X", "Start in Third Person",
+    "D-Pad Camera While Charging", "Start+Back Reset", "Mouse Aims the Bow", "Right Stick Aims the Bow",
+};
+static const char *const s_ctl_toggle_help[8] = {
+    "Turns the third-person camera the other way left and right (play only).",
+    "Turns the third-person camera the other way up and down (play only).",
+    "Turns the first-person view the other way left and right (play only).",
+    "After loading, the right stick turns the camera instead of looking in first person.",
+    "While charging an Ultimate Technique the d-pad turns the camera; the left stick still aims the release.",
+    "Holding Start and Back (Select) goes back to the title screen. Off: the game ignores it.",
+    "Aiming a bow in first person, the mouse turns the aim directly, at Camera Sensitivity. Off: only the keys aim.",
+    "Aiming a bow in first person, the right stick aims too. Off: only the left stick aims.",
+};
+static int ctl_toggle_get(int r)
+{
+    int k = CTL_TOGGLE_K(r);
+    return k == 7 ? ngb_pc_setting(59) : k == 6 ? ngb_pc_setting(56) : k == 5 ? ngb_bind_soft_reset() : k == 4 ? ngb_bind_dpad_camera() : k == 3 ? ngb_bind_third_person_start()
+         : k == 2 ? ngb_bind_invert(1, 0) : ngb_bind_invert(0, k);
+}
+static void ctl_toggle_flip(int r)
+{
+    int k = CTL_TOGGLE_K(r);
+    if (k == 7)
+        ngb_pc_set_setting(59, !ngb_pc_setting(59));
+    else if (k == 6)
+        ngb_pc_set_setting(56, !ngb_pc_setting(56));
+    else if (k == 5)
+        ngb_bind_set_soft_reset(!ngb_bind_soft_reset());
+    else if (k == 4)
+        ngb_bind_set_dpad_camera(!ngb_bind_dpad_camera());
+    else if (k == 3)
+        ngb_bind_set_third_person_start(!ngb_bind_third_person_start());
+    else if (k == 2)
+        ngb_bind_set_invert(1, 0, !ngb_bind_invert(1, 0));
+    else
+        ngb_bind_set_invert(0, k, !ngb_bind_invert(0, k));
+}
 
 static int cat_count(int c)
 {
@@ -213,11 +258,31 @@ static void value_text(int row, char *out, size_t n)
 {
     int v = ngb_pc_setting(row);
     switch (row) {
+    case S_MUSICVOL:
+    case S_SEVOL:
+    case S_VOICEVOL: snprintf(out, n, "%d", v); break;
+    case S_DEFAULTS:
+    case S_LOCKCHEATS: snprintf(out, n, "%s", ""); break;
+    case S_FOV: if (v) snprintf(out, n, "%d", v); else snprintf(out, n, "50 (Original)"); break;
+    case S_BOSSNAMES: snprintf(out, n, "%s", v == 2 ? "Left" : v ? "Centered" : "Off"); break;
     case S_RENDER:  snprintf(out, n, "%dx %dx%d", v, 720 * v, 480 * v); break;   /* the game's 720x480 times it (#105) */
     case S_TEXTURE:
     case S_MSAA:    if (v > 1) snprintf(out, n, "%dx", v); else snprintf(out, n, "Off"); break;
     case S_SHADOW:  snprintf(out, n, v == 1 ? "1x (console)" : "%dx", v); break;
     case S_DISPLAY: snprintf(out, n, "%s", v == 2 ? "Borderless" : v ? "Fullscreen" : "Windowed"); break;
+    case S_MONITOR: {   /* Auto, or the display's number and name (#197) */
+        char name[64];
+        nv2a_display_short_name(v - 1, name, sizeof name);
+        if (!v)
+            snprintf(out, n, "Auto");
+        else if (*name)
+            snprintf(out, n, "%d: %s", v, name);
+        else if (ngb_zh("(unplugged)"))           /* (Hurricane x2.1: in Chinese, the number before it) */
+            snprintf(out, n, "%d%s", v, ngb_zh("(unplugged)"));
+        else
+            snprintf(out, n, "%d (unplugged)", v);
+        break;
+    }
     case S_VSYNC:   snprintf(out, n, "%s", ngb_vsync_name(v)); break;
     case S_WINDOW: {
         int w = 0, h = 0;
@@ -229,8 +294,17 @@ static void value_text(int row, char *out, size_t n)
     case S_QUICKSCALE: if (v) snprintf(out, n, "%d%%", v); else snprintf(out, n, "Off"); break;
     case S_POSAUDIO: snprintf(out, n, "%s", v == 3 ? "Mixed" : v == 2 ? "Clear" : v ? "Console" : "Off"); break;
     case S_AUDIOOUT: snprintf(out, n, "%s", v == 2 ? "5.1" : v ? "Stereo" : "Auto"); break;
-    case S_GPUDRV:  snprintf(out, n, "%s", v == 2 ? "Turnip" : v ? "System" : "Auto"); break;
-    case S_UNLOCKS: snprintf(out, n, "%s", ""); break;
+    case S_HUDSTYLE: snprintf(out, n, "%s", v ? "Compact" : "Original"); break;
+    case S_GPUDRV: snprintf(out, n, "%s", v == 1 ? "Turnip" : "Phone"); break;
+    case S_GLOW: snprintf(out, n, "%s", v == 3 ? "Off" : "On"); break;
+    case S_BUTTONRES:
+    case S_MENURES: snprintf(out, n, "%s", v ? "High" : "Original"); break;
+    case S_FRAMERATE: snprintf(out, n, "%s", v == 2 ? "Variable (VFR)" : v ? "120 FPS (Fixed)" : "60 FPS"); break;
+    case S_VFRLIMIT: snprintf(out, n, "%s", v ? "120 FPS" : "Match Refresh"); break;
+    case S_INTERP: snprintf(out, n, "%s", v == 3 ? "2x" : v == 2 ? "Half Rate" : v ? "Full Rate" : "Off"); break;
+    case S_HUDASPECT:
+    case S_MENUASPECT: snprintf(out, n, "%s", v ? "Corrected" : "Stretched"); break;
+    case S_ALLWEAP: snprintf(out, n, "%s", v == 2 ? "Max Level" : v ? "Level 1" : "Off"); break;
     case S_SKIP:
     case S_ALLDIFF:
     case S_ALLCOST:
@@ -246,6 +320,23 @@ static void change(int row, int step)
 {
     int v = ngb_pc_setting(row);
     switch (row) {
+    case S_MUSICVOL:
+    case S_SEVOL:
+    case S_VOICEVOL:
+        ngb_pc_set_setting(row, v + 5 * step);        /* (0 to 100 in fives, no wrap) */
+        break;
+    case S_FOV: {                                     /* 50 (the game's: 0), 55 ... 100 */
+        int d = (v ? v : 50) + 5 * step;
+        d = d < 50 ? 100 : d > 100 ? 50 : d;
+        ngb_pc_set_setting(S_FOV, d == 50 ? 0 : d);
+        break;
+    }
+    case S_BOSSNAMES:
+        ngb_pc_set_setting(S_BOSSNAMES, (v + (step > 0 ? 1 : 2)) % 3);
+        break;
+    case S_GPUDRV:
+        ngb_pc_set_setting(S_GPUDRV, v != 1);
+        break;
     case S_RENDER:
         v += step;
         ngb_pc_set_setting(0, v < 1 ? 10 : v > 10 ? 1 : v);
@@ -277,6 +368,11 @@ static void change(int row, int step)
     case S_DISPLAY:
         ngb_pc_set_setting(row, (v + (step > 0 ? 1 : 2)) % 3);
         break;
+    case S_MONITOR: {   /* Auto, 1 ... the displays there are */
+        int n = nv2a_display_count() + 1;
+        ngb_pc_set_setting(row, ((v < n ? v : 0) + (step > 0 ? 1 : n - 1)) % n);
+        break;
+    }
     case S_VSYNC:
         ngb_pc_set_setting(row, ngb_vsync_step(v, step));
         break;
@@ -286,11 +382,21 @@ static void change(int row, int step)
     case S_POSAUDIO:
         ngb_pc_set_setting(row, ngb_positional_step(v, step));
         break;
+    case S_GLOW:
+        ngb_pc_set_setting(row, ngb_glow_step(v, step));
+        break;
     case S_AUDIOOUT:
+    case S_ALLWEAP:                                   /* Off, Level 1, Max Level */
         ngb_pc_set_setting(row, (v + (step > 0 ? 1 : 2)) % 3);
         break;
-    case S_GPUDRV:
+    case S_INTERP:
+        ngb_pc_set_setting(row, (v + (step > 0 ? 1 : 3)) % 4);
+        break;
+    case S_FRAMERATE:
         ngb_pc_set_setting(row, (v + (step > 0 ? 1 : 2)) % 3);
+        break;
+    case S_VFRLIMIT:
+        ngb_pc_set_setting(row, !v);
         break;
     case S_ASPECT:
         ngb_pc_set_setting(row, (v + (step > 0 ? 1 : ASPECT_COUNT - 1)) % ASPECT_COUNT);
@@ -338,12 +444,12 @@ static uint32_t deposit(uint32_t v, uint32_t mask)
 
 /* A texture of the game's (P8 or A8R8G8B8, swizzled) as RGBA; NULL if it
  * is neither. */
-static uint32_t *read_texture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h)
+uint32_t *read_texture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h)
 {
     uint32_t fmt = MEM32(hdr + 0xC), data = MEM32(hdr + 4) | 0x80000000u;
     unsigned kind = fmt >> 8 & 0xFF, lw = fmt >> 20 & 0xF, lh = fmt >> 24 & 0xF;
     uint32_t mx, my, *px;
-    if ((kind != 0x0B && kind != 0x06) || lw > 10 || lh > 10)
+    if ((kind != 0x0B && kind != 0x06) || lw > 10 || lh > 11)   /* (Hurricane: up to 2048 high, x2.1's font pages) */
         return NULL;
     if (kind == 0x0B && !pal_hdr)
         return NULL;
@@ -364,19 +470,14 @@ static uint32_t *read_texture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h)
     return px;
 }
 
-typedef struct {
-    uint32_t hdr, data;           /* guest: the texture's header and texels */
-    int w, h;
-} GuestTex;
-
 static GuestTex s_tex[PT_N];
-static uint32_t s_dlg_def, s_dlg_entry;   /* guest: the box's sprite definition, texture entry */
-static uint32_t s_entries;        /* guest: per texture {header, palette} */
-static uint32_t s_defs;           /* guest: per sprite the game's definition */
-static int s_ready = -1;          /* -1 not tried, 0 failed, 1 made */
+uint32_t s_dlg_def, s_dlg_entry;   /* guest: the box's sprite definition, texture entry */
+uint32_t s_entries;        /* guest: per texture {header, palette} */
+uint32_t s_defs;           /* guest: per sprite the game's definition */
+int s_ready = -1;          /* -1 not tried, 0 failed, 1 made */
 static int s_enabled;             /* the engine's tables have the tab */
 
-static int make_texture(GuestTex *t, int w, int h, uint32_t fmt_low)
+int make_texture(GuestTex *t, int w, int h, uint32_t fmt_low)
 {
     unsigned lw = 0, lh = 0;
     while ((1 << lw) < w) lw++;
@@ -385,25 +486,230 @@ static int make_texture(GuestTex *t, int w, int h, uint32_t fmt_low)
     t->h = h;
     t->data = xbox_ContiguousAlloc((uint32_t)(4 * w * h), 4096);
     t->hdr = xbox_HeapAlloc(0x14, 16);
-    if (!t->data || !t->hdr)
+    if (!t->data || !t->hdr) {
+        /* (none made, not half: a header kept with no texels, the next upload wrote them at address 0, over the
+         *  game's own memory, and it crashed) */
+        if (t->hdr)
+            xbox_HeapFree(t->hdr);
+        t->data = t->hdr = 0;
         return 0;
+    }
     MEM32(t->hdr) = 0x40001;                         /* a texture, one reference */
     MEM32(t->hdr + 4) = t->data & 0x0FFFFFFF;        /* physical */
     MEM32(t->hdr + 8) = 0;
     MEM32(t->hdr + 0xC) = (lh << 24) | (lw << 20) | (1 << 16) | (0x06 << 8) | fmt_low;
     MEM32(t->hdr + 0x10) = 0;
+    pgraph_vk_texpack_own(t->data, (uint32_t)(4 * w * h));   /* never in a texture dump (#356) */
     return 1;
 }
 
-static void upload(const GuestTex *t, const uint32_t *px)
+void upload(const GuestTex *t, const uint32_t *px)
 {
     uint32_t mx, my;
     swizzle_masks(t->w, t->h, &mx, &my);
+    /* (each column's place found once, not for every texel: a page of 1024 x 1024 took most of a frame, and it is
+     * drawn again at each move of the cursor) */
+    static uint32_t ox[4096];
+    if (t->w > 4096)
+        return;
+    /* (and the renderer told of the write at once: it watches the texture's pages for writes, and found out by
+     * a fault on each of the thousand of them) */
+    extern void (*xbox_GuestDmaWriteHook)(void *host, size_t len);   /* xboxrecomp kernel_file.c */
+    if (xbox_GuestDmaWriteHook)
+        xbox_GuestDmaWriteHook((void *)XBOX_PTR(t->data), (size_t)4 * t->w * t->h);
+    for (int x = 0; x < t->w; x++)
+        ox[x] = 4 * deposit(x, mx);
     for (int y = 0; y < t->h; y++) {
-        uint32_t oy = deposit(y, my);
+        uint32_t oy = 4 * deposit(y, my);
+        const uint32_t *row = px + (size_t)y * t->w;
         for (int x = 0; x < t->w; x++)
-            MEM32(t->data + 4 * (deposit(x, mx) | oy)) = px[y * t->w + x];
+            MEM32(t->data + (ox[x] | oy)) = row[x];
     }
+}
+
+/* A page's texture at High: px is s_hd times its size each way. The guest's holds it made smaller, for a renderer that
+ * does not know the large one, with a number in its first texel's colour that is new each time: the renderer draws
+ * the large one while the guest's has that number, so a page is never one half new and one half old. */
+int s_hd = 1;
+void ngb_texture_hd(uint32_t data, uint32_t mark, const uint32_t *px, int w, int h);   /* src/d3d/vk/backend_textures.cpp */
+static void upload_page(const GuestTex *t, const uint32_t *px)
+{
+    if (s_hd == 1) {
+        ngb_texture_hd(t->data, 0, NULL, 0, 0);
+        upload(t, px);
+        return;
+    }
+    static uint32_t small[PAGE_TW * 256];
+    static uint32_t mark;
+    const int n = s_hd, W = t->w * n;
+    if (t->w * t->h > (int)(sizeof small / sizeof small[0]))
+        return;
+    for (int y = 0; y < t->h; y++)
+        for (int x = 0; x < t->w; x++) {
+            uint32_t a = 0, r = 0, g = 0, b = 0;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++) {
+                    const uint32_t c = px[(size_t)(y * n + j) * W + x * n + i], ca = c >> 24;
+                    a += ca;
+                    r += (c >> 16 & 255) * ca;
+                    g += (c >> 8 & 255) * ca;
+                    b += (c & 255) * ca;
+                }
+            small[y * t->w + x] = a ? (a / (n * n)) << 24 | (r / a) << 16 | (g / a) << 8 | b / a : 0;
+        }
+    mark = (mark + 1) & 0xFFFFFF;
+    mark += !mark;
+    small[0] = (small[0] & 0xFF000000u) | mark;
+    ngb_texture_hd(t->data, mark, px, W, t->h * n);
+    upload(t, small);
+}
+
+/* A picture HD_UP times as large each way, for High without a texture pack: a cubic curve through its texels, made
+ * steeper where they change and kept within what the texels around it are, so edges come out sharp and without a rim.
+ * n channels a texel, 0 to 1 (colours times their alpha). malloc'd. */
+#define HD_UP 4
+void box_blur(float *v, int w, int h, int r);
+static float *enlarge(const float *s, int w, int h, int n, float steep)
+{
+    float *o = malloc(sizeof *o * n * w * HD_UP * h * HD_UP);
+    if (!o)
+        return NULL;
+    #define AT(X, Y) s[((size_t)((Y) < 0 ? 0 : (Y) >= h ? h - 1 : (Y)) * w + ((X) < 0 ? 0 : (X) >= w ? w - 1 : (X))) * n + c]
+    float wt[HD_UP][4];
+    int at[HD_UP];
+    for (int i = 0; i < HD_UP; i++) {                  /* (Catmull-Rom) */
+        float p = (i + 0.5f) / HD_UP - 0.5f;
+        at[i] = p < 0 ? -1 : 0;
+        const float t = p - at[i], t2 = t * t, t3 = t2 * t;
+        wt[i][0] = -0.5f * t + t2 - 0.5f * t3;
+        wt[i][1] = 1 - 2.5f * t2 + 1.5f * t3;
+        wt[i][2] = 0.5f * t + 2 * t2 - 1.5f * t3;
+        wt[i][3] = -0.5f * t2 + 0.5f * t3;
+    }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            for (int c = 0; c < n; c++) {
+                float lo = 1e9f, hi = -1e9f, mean = 0, v[5][5];
+                for (int j = 0; j < 5; j++)
+                    for (int i = 0; i < 5; i++) {
+                        const float q = v[j][i] = AT(x + i - 2, y + j - 2);
+                        if (i >= 1 && i <= 3 && j >= 1 && j <= 3) {
+                            lo = fminf(lo, q);
+                            hi = fmaxf(hi, q);
+                            mean += q * (i == 2 ? 2 : 1) * (j == 2 ? 2 : 1) / 16;
+                        }
+                    }
+                for (int j = 0; j < HD_UP; j++)
+                    for (int i = 0; i < HD_UP; i++) {
+                        float q = 0;
+                        if (hi - lo < 1 / 512.0f)
+                            q = v[2][2];
+                        else {
+                            for (int l = 0; l < 4; l++)
+                                for (int k = 0; k < 4; k++)
+                                    q += v[at[j] + 1 + l][at[i] + 1 + k] * wt[j][l] * wt[i][k];
+                            q += (q - mean) * steep;
+                            q = q < lo ? lo : q > hi ? hi : q;
+                        }
+                        o[((size_t)(y * HD_UP + j) * w * HD_UP + x * HD_UP + i) * n + c] = q;
+                    }
+            }
+    #undef AT
+    return o;
+}
+
+/* The steps the game's slanting edges have, made larger with everything else, smoothed out: each texel averaged with
+ * those along the edge it is on, whose direction is taken from a little round it (the structure tensor), wide enough to
+ * see past a step. Across the edge nothing is averaged, so thin lines stay. In place. */
+static void unstep(float *s, int w, int h, int n)
+{
+    const size_t k = (size_t)w * h;
+    float *g = malloc(sizeof *g * 3 * k), *o = malloc(sizeof *o * n * k);
+    for (int pass = 0; g && o && pass < 2; pass++) {
+        float *gx = g, *gy = g + k, *gc = g + 2 * k;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const size_t i = (size_t)y * w + x;
+                const size_t l = x ? i - 1 : i, r = x < w - 1 ? i + 1 : i, u = y ? i - w : i, d = y < h - 1 ? i + w : i;
+                float xx = 0, yy = 0, xy = 0;
+                for (int c = 0; c < n; c++) {
+                    const float a = s[r * n + c] - s[l * n + c], b = s[d * n + c] - s[u * n + c];
+                    xx += a * a;
+                    yy += b * b;
+                    xy += a * b;
+                }
+                gx[i] = xx;
+                gy[i] = yy;
+                gc[i] = xy;
+            }
+        for (int c = 0; c < 3; c++)
+            box_blur(g + c * k, w, h, HD_UP - 1);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const size_t i = (size_t)y * w + x;
+                const float dif = gx[i] - gy[i], len = sqrtf(dif * dif + 4 * gc[i] * gc[i]), all = gx[i] + gy[i];
+                /* (how much one direction: at a corner, or where nothing changes, left as it is) */
+                float amount = all > 1e-5f ? (len / all - 0.35f) / 0.35f : 0;
+                amount = amount < 0 ? 0 : amount > 1 ? 1 : amount;
+                if (amount <= 0) {
+                    memcpy(o + i * n, s + i * n, sizeof *o * n);
+                    continue;
+                }
+                const float th = 0.5f * atan2f(2 * gc[i], dif) + 1.5707963f, dx = cosf(th), dy = sinf(th);
+                float sum[4] = { 0, 0, 0, 0 }, ws = 0;
+                for (int q = -2 * HD_UP; q <= 2 * HD_UP; q++) {
+                    float px = x + dx * q, py = y + dy * q;
+                    px = px < 0 ? 0 : px > w - 1.001f ? w - 1.001f : px;
+                    py = py < 0 ? 0 : py > h - 1.001f ? h - 1.001f : py;
+                    const int X = (int)px, Y = (int)py;
+                    const float fx = px - X, fy = py - Y, v = q / (float)HD_UP, wt = expf(-0.5f * v * v);
+                    const float *a = s + ((size_t)Y * w + X) * n, *b = a + (size_t)w * n;
+                    for (int c = 0; c < n; c++)
+                        sum[c] += wt * ((a[c] * (1 - fx) + a[n + c] * fx) * (1 - fy) + (b[c] * (1 - fx) + b[n + c] * fx) * fy);
+                    ws += wt;
+                }
+                for (int c = 0; c < n; c++)
+                    o[i * n + c] = s[i * n + c] * (1 - amount) + sum[c] / ws * amount;
+            }
+        memcpy(s, o, sizeof *s * n * k);
+    }
+    free(g);
+    free(o);
+}
+
+/* ... and of 0xAARRGGBB texels: px freed, the large one returned (px itself if there is no memory for it) */
+static uint32_t *enlarge_px(uint32_t *px, int *w, int *h)
+{
+    const int k = *w * *h;
+    float *f = malloc(sizeof *f * 4 * k), *o = NULL;
+    uint32_t *r = NULL;
+    if (f) {
+        for (int i = 0; i < k; i++) {
+            const float a = (px[i] >> 24) / 255.0f;
+            f[4 * i] = a;
+            for (int c = 0; c < 3; c++)
+                f[4 * i + 1 + c] = (px[i] >> (16 - 8 * c) & 255) / 255.0f * a;
+        }
+        o = enlarge(f, *w, *h, 4, 0.9f);
+    }
+    if (o && *w > 1 && *h > 1)
+        unstep(o, *w * HD_UP, *h * HD_UP, 4);
+    if (o)
+        r = malloc(sizeof *r * k * HD_UP * HD_UP);
+    if (r) {
+        for (int i = 0; i < k * HD_UP * HD_UP; i++) {
+            const float a = o[4 * i];
+            r[i] = a > 0 ? (uint32_t)lroundf(a * 255) << 24 : 0;
+            for (int c = 0; c < 3 && a > 0; c++)
+                r[i] |= (uint32_t)lroundf(fminf(o[4 * i + 1 + c] / a, 1.0f) * 255) << (16 - 8 * c);
+        }
+        free(px);
+        *w *= HD_UP;
+        *h *= HD_UP;
+    }
+    free(f);
+    free(o);
+    return r ? r : px;
 }
 
 /* ---------- lettering ---------- */
@@ -416,10 +722,13 @@ static stbtt_fontinfo s_font_tab, s_font_body;
  * drawn larger, the capital px * 0.66 tall as the typeface's would be, each
  * letter as wide as its cell (the game spaces its text by them). */
 #define GLYPH_MAP 0x430C48
-static int s_game_font;
-static struct { uint32_t tex; int w, h; float *ink; } s_gf[4];
+int s_game_font;
+static unsigned s_ink_gen;             /* counted as the font is read again */
+/* w, h: the game's texture; iw, ih: the ink's (a texture pack's picture of it can be larger, read at the same
+ * places: cells and the capital's measures stay in the game's texels, so the text keeps its size) */
+static struct { uint32_t tex; int w, h, iw, ih; float *ink; } s_gf[4];   /* (Menu Resolution leaves them: the game's font, or the pack's) */
 static int s_ngf;
-static float s_cap_top, s_cap_h;   /* the capital H, in texels from its cell's top */
+float s_cap_top, s_cap_h;   /* the capital H, in texels from its cell's top */
 
 uint32_t ngb_sprite_def(uint32_t id);
 
@@ -432,24 +741,59 @@ static int glyph_tex(uint32_t tex)
         return -1;
     uint32_t hdr = MEM32(0x8DBB28 + tex * 8), pal = MEM32(0x8DBB2C + tex * 8);
     int w, h;
-    uint32_t *px = hdr ? read_texture(hdr, pal, &w, &h) : NULL;
+    /* a texture pack's picture of the font when it has one: the letters drawn from it, sharper (the cells are
+     * fractions of the texture, so any size of it serves) */
+    extern uint32_t *ngb_texpack_picture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h);
+    uint32_t *px = hdr ? ngb_texpack_picture(hdr, pal, &w, &h) : NULL;
+    int iw = 0, ih = 0;
+    if (px) {
+        iw = w;
+        ih = h;
+        uint32_t fmt = MEM32(hdr + 0xC);
+        w = 1 << (fmt >> 20 & 0xF);
+        h = 1 << (fmt >> 24 & 0xF);
+    } else {
+        px = hdr ? read_texture(hdr, pal, &w, &h) : NULL;
+        iw = w;
+        ih = h;
+    }
     if (!px)
         return -1;
-    float *ink = malloc(sizeof *ink * w * h);
-    for (int i = 0; i < w * h; i++) {
+    float *ink = malloc(sizeof *ink * iw * ih);
+    if (!ink) {
+        free(px);
+        return -1;
+    }
+    for (int i = 0; i < iw * ih; i++) {
         uint32_t c = px[i];
         float l = ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3.0f;
         float t = (l - 70) / 130;
         ink[i] = (c >> 24) / 255.0f * (t < 0 ? 0 : t > 1 ? 1 : t);
     }
     free(px);
-    s_gf[s_ngf].tex = tex; s_gf[s_ngf].w = w; s_gf[s_ngf].h = h; s_gf[s_ngf].ink = ink;
+    s_gf[s_ngf].tex = tex; s_gf[s_ngf].w = w; s_gf[s_ngf].h = h; s_gf[s_ngf].iw = iw; s_gf[s_ngf].ih = ih;
+    s_gf[s_ngf].ink = ink;
     return s_ngf++;
 }
 
 /* Byte c's glyph: its texture (index into s_gf) and cell in texels. */
-static int glyph(int c, float cell[4])
+int glyph(int c, float cell[4])
 {
+    /* the pack turned on or off in the game: the letters read again (from its picture, or the game's) */
+    static int pack_was = -1;
+    const int pack_now = pgraph_vk_texpack_enabled();
+    if (pack_now != pack_was) {
+        const int first = pack_was < 0;
+        pack_was = pack_now;
+        if (!first) {
+            for (int i = 0; i < s_ngf; i++) {
+                free(s_gf[i].ink);
+            }
+            s_ngf = 0;
+            s_ink_gen++;
+            game_font_ready();
+        }
+    }
     uint32_t id = MEM32(GLYPH_MAP + 4 * (c & 255));
     uint32_t def = id ? ngb_sprite_def(id) : 0;
     if (!def)
@@ -465,30 +809,34 @@ static int glyph(int c, float cell[4])
 }
 
 /* Once the font is there: the capital's place in its cell. */
-static int game_font_ready(void)
+int game_font_ready(void)
 {
     float c[4];
     int t = glyph('H', c);
     if (t < 0)
         return 0;
-    int x0 = (int)c[0], x1 = (int)c[2], y0 = (int)c[1], y1 = (int)c[3], top = -1, bot = -1;
+    const float *ink = s_gf[t].ink;
+    const int iw = s_gf[t].iw, ih = s_gf[t].ih;
+    const float sx = (float)iw / s_gf[t].w, sy = (float)ih / s_gf[t].h;   /* the ink's texels a game's */
+    int x0 = (int)(c[0] * sx), x1 = (int)(c[2] * sx), y0 = (int)(c[1] * sy), y1 = (int)(c[3] * sy), top = -1, bot = -1;
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++)
-            if (s_gf[t].ink[y * s_gf[t].w + x] > 0.5f) {
+            if (ink[y * iw + x] > 0.5f) {
                 if (top < 0) top = y;
                 bot = y + 1;
             }
     if (top < 0)
         return 0;
-    s_cap_top = (float)(top - y0);
-    s_cap_h = (float)(bot - top);
+    s_cap_top = (top - y0) / sy;
+    s_cap_h = (bot - top) / sy;
     return 1;
 }
 
 static float sample_ink(int t, float x, float y)
 {
-    int w = s_gf[t].w, h = s_gf[t].h;
-    x -= 0.5f; y -= 0.5f;
+    int w = s_gf[t].iw, h = s_gf[t].ih;
+    x = x * w / s_gf[t].w - 0.5f;   /* (x, y in the game's texels) */
+    y = y * h / s_gf[t].h - 0.5f;
     int X = (int)floorf(x), Y = (int)floorf(y);
     float fx = x - X, fy = y - Y, v = 0;
     for (int j = 0; j < 2; j++)
@@ -523,7 +871,7 @@ static float ttf_char(uint8_t *m, int w, int h, const stbtt_fontinfo *f, int cp,
     return adv * scale * sx;
 }
 
-static float game_text(uint8_t *m, int w, int h, const char *s, float px, float sx,
+float game_text(uint8_t *m, int w, int h, const char *s, float px, float sx,
                        float x, float base)
 {
     float k = px * 0.66f / s_cap_h, x0 = x;     /* output pixels a texel */
@@ -546,7 +894,15 @@ static float game_text(uint8_t *m, int w, int h, const char *s, float px, float 
                     float u = c[0] + (X + 0.5f - x) / (k * sx), v = c[1] + (Y + 0.5f - top) / k;
                     if (u < c[0] || u > c[2] || v < c[1] || v > c[3])
                         continue;
-                    float a = sample_ink(t, u, v);
+                    /* a pack's larger picture of the font, more of its texels than output pixels: several read
+                     * across the pixel, not one (one would miss parts of the strokes) */
+                    float a = 0;
+                    const float r = (float)s_gf[t].iw / s_gf[t].w, rv = (float)s_gf[t].ih / s_gf[t].h;
+                    const int nx = r > k * sx ? (int)fminf(ceilf(r / (k * sx)), 4) : 1, ny = rv > k ? (int)fminf(ceilf(rv / k), 4) : 1;
+                    for (int j = 0; j < ny; j++)
+                        for (int i = 0; i < nx; i++)
+                            a += sample_ink(t, u + ((i + 0.5f) / nx - 0.5f) / (k * sx), v + ((j + 0.5f) / ny - 0.5f) / k);
+                    a /= nx * ny;
                     uint8_t b = (uint8_t)lroundf(fminf(a, 1.0f) * 255);
                     if (b > m[Y * w + X])
                         m[Y * w + X] = b;
@@ -558,7 +914,7 @@ static float game_text(uint8_t *m, int w, int h, const char *s, float px, float 
 
 /* Coverage of text into m (w x h, 0-255, max), the baseline at (x, base),
  * px tall, squeezed sideways by sx. Returns the advance. */
-static float draw_text(uint8_t *m, int w, int h, const stbtt_fontinfo *f,
+float draw_text(uint8_t *m, int w, int h, const stbtt_fontinfo *f,
                        const char *s, float px, float sx, float x, float base)
 {
     {   /* Hurricane x2.1: in Chinese while the game's text is */
@@ -594,7 +950,12 @@ static float draw_text(uint8_t *m, int w, int h, const stbtt_fontinfo *f,
     return x - x0;
 }
 
-static float text_width(const stbtt_fontinfo *f, const char *s, float px, float sx)
+int ngb_pt_init_font(stbtt_fontinfo *info, const unsigned char *data, int offset)
+{
+    return stbtt_InitFont(info, data, offset);
+}
+
+float text_width(const stbtt_fontinfo *f, const char *s, float px, float sx)
 {
     {
         const char *z = ngb_zh(s);
@@ -688,53 +1049,84 @@ static void tab_word(uint8_t *m, int mw, int mh, float cx, float cy, float bw, f
         }
 }
 
-static inline uint32_t mix(uint32_t c, uint32_t rgb, float a)
-{
-    int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
-    r += (int)lroundf(((int)(rgb >> 16 & 255) - r) * a);
-    g += (int)lroundf(((int)(rgb >> 8 & 255) - g) * a);
-    b += (int)lroundf(((int)(rgb & 255) - b) * a);
-    return (c & 0xFF000000u) | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
-}
-
 static inline float luma(uint32_t c)
 {
     return ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3.0f;
 }
 
-/* The Exit plate with its word taken off -- each row of the metal face
- * filled from that row's bare metal -- and "Settings" put on, dark with a
- * light edge below, as the game's are. */
+/* The Exit plate with its word taken off and "Settings" put on, dark with a light edge below, as the game's
+ * are. The face is brushed metal, each row of it one tone drifting a little from left to right: what a row's
+ * bare metal is comes from the two ends of the face, clear of the word, and the word's texels -- the dark
+ * letters and the light edge under them -- take that tone at their place, with the right end's grain. (Before,
+ * the tone was the row's own 80th percentile: in the row under the baseline, a third of it the E's light edge,
+ * that was the edge's, so the metal counted as lettering and the whole row was painted light: a line under
+ * "Settings".) */
 static void make_plate(uint32_t *px, int w, int h)
 {
-    const int fx0 = w * 20 / 128, fx1 = w * 109 / 128;
-    for (int y = 3 * h / 64; y < 50 * h / 64; y++) {
-        float l[256], sorted[256];
-        int n = 0;
-        for (int x = fx0; x < fx1; x++)
-            sorted[n++] = l[x] = luma(px[y * w + x]);
-        for (int i = 1; i < n; i++)            /* insertion sort, n < 256 */
-            for (int j = i; j > 0 && sorted[j - 1] > sorted[j]; j--) {
-                float t = sorted[j]; sorted[j] = sorted[j - 1]; sorted[j - 1] = t;
-            }
-        float bg = sorted[n * 8 / 10];
-        uint8_t txt[256] = { 0 };
-        for (int x = fx0; x < fx1; x++)
-            if (l[x] < bg - 35)
-                txt[x] = txt[x - 1 > fx0 ? x - 1 : x] = txt[x + 1 < fx1 ? x + 1 : x] = 1;
-        int r = 0, g = 0, b = 0, k = 0;
-        for (int x = fx0; x < fx1; x++)
-            if (!txt[x] && l[x] >= bg - 20) {
-                uint32_t c = px[y * w + x];
-                r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; k++;
-            }
-        if (!k)
-            continue;
-        uint32_t fill = (uint32_t)(r / k) << 16 | (uint32_t)(g / k) << 8 | (uint32_t)(b / k);
-        for (int x = fx0; x < fx1; x++)
-            if (txt[x])
-                px[y * w + x] = (px[y * w + x] & 0xFF000000u) | fill;
+    const int fx0 = w * 28 / 128, fx1 = w * 99 / 128;   /* the word's columns: clear of the rim and its corners */
+    const int a0 = w * 24 / 128, a1 = w * 28 / 128, b0 = w * 99 / 128, b1 = w * 104 / 128;   /* the bare ends */
+    const int y0 = 6 * h / 64, y1 = 42 * h / 64;   /* the word's rows (the rim's dark corners are not letters) */
+    if (w > 256 || h > 128 || a1 <= a0 || b1 <= b0)
+        return;
+    static float bg[128][256];
+    static uint8_t dark[128][256];
+    static uint32_t was[128 * 256];
+    memcpy(was, px, sizeof(uint32_t) * (size_t)w * h);
+    const float ca = (a0 + a1) / 2.0f, cb = (b0 + b1) / 2.0f;
+    float ma[128][3], mb[128][3];
+    memset(dark, 0, sizeof dark);
+    for (int y = y0; y < y1; y++) {
+        float la = 0, lb = 0;
+        for (int c = 0; c < 3; c++)
+            ma[y][c] = mb[y][c] = 0;
+        for (int x = a0; x < a1; x++) {
+            la += luma(was[y * w + x]) / (a1 - a0);
+            for (int c = 0; c < 3; c++)
+                ma[y][c] += (was[y * w + x] >> (16 - 8 * c) & 255) / (float)(a1 - a0);
+        }
+        for (int x = b0; x < b1; x++) {
+            lb += luma(was[y * w + x]) / (b1 - b0);
+            for (int c = 0; c < 3; c++)
+                mb[y][c] += (was[y * w + x] >> (16 - 8 * c) & 255) / (float)(b1 - b0);
+        }
+        for (int x = fx0; x < fx1; x++) {
+            float t = (x - ca) / (cb - ca);
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            bg[y][x] = la + (lb - la) * t;
+            dark[y][x] = luma(was[y * w + x]) < bg[y][x] - 35;
+        }
     }
+    for (int y = y0; y < y1; y++)
+        for (int x = fx0; x < fx1; x++) {
+            int word = 0;                                          /* a letter's texel, or one beside it: their soft rim */
+            for (int v = y - 1 < y0 ? y0 : y - 1; v <= y + 1 && v < y1 && !word; v++)
+                for (int u = x - 1 < fx0 ? fx0 : x - 1; u <= x + 1 && u < fx1; u++)
+                    if (dark[v][u]) {
+                        word = 1;
+                        break;
+                    }
+            if (!word && luma(was[y * w + x]) > bg[y][x] + 18)     /* the light edge: by a letter, below or right */
+                for (int v = y - 2 < y0 ? y0 : y - 2; v <= y && !word; v++)
+                    for (int u = x - 3 < fx0 ? fx0 : x - 3; u <= x + 1 && u < fx1; u++)
+                        if (dark[v][u]) {
+                            word = 1;
+                            break;
+                        }
+            if (!word)
+                continue;
+            float t = (x - ca) / (cb - ca);
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            int n = b1 - b0, k = x % (2 * n);
+            k = k < n ? k : 2 * n - 1 - k;                         /* the right end's grain, mirrored along */
+            uint32_t g = was[y * w + b0 + k], out = px[y * w + x] & 0xFF000000u;
+            for (int c = 0; c < 3; c++) {
+                float grain = (g >> (16 - 8 * c) & 255) - mb[y][c];   /* (grain only: the rim's corner is by that end) */
+                grain = grain < -10 ? -10 : grain > 10 ? 10 : grain;
+                float v = ma[y][c] + (mb[y][c] - ma[y][c]) * t + grain;
+                out |= (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : lroundf(v)) << (16 - 8 * c);
+            }
+            px[y * w + x] = out;
+        }
     static uint8_t m[256 * 128];
     memset(m, 0, sizeof m);
     tab_word(m, w, h, w / 2.0f + 1, h * 25.0f / 64, w * 88.0f / 128, h * 38.0f / 64);
@@ -749,7 +1141,7 @@ static void make_plate(uint32_t *px, int w, int h)
             px[i] = mix(px[i], 0x14141A, m[i] / 255.0f);
 }
 
-static void box_blur(float *v, int w, int h, int r)
+void box_blur(float *v, int w, int h, int r)
 {
     float *t = malloc(sizeof *t * w * h);
     for (int pass = 0; pass < 3; pass++) {
@@ -799,66 +1191,201 @@ static struct {
     int zh;                                  /* Hurricane x2.1: drawn in Chinese */
 } s_drawn = { -1, -1, -1, { 0 }, 0 };
 
+/* The page as last drawn, for its slide in (page_anim): its rows (from the list's top, L_PITCH apart), the chosen
+ * visible row (-1 if none), the strip over them or not, and how far right the rows go (past it, the description, left
+ * where it is) */
+static struct {
+    const uint32_t *px;
+    int rows, chosen, strip;
+    float x1;
+} s_anim_src;
+/* the strip's band of texel rows, down to the foot of the shadow it casts (stopped at the Up scroll arrow, its
+ * shadow's last rows stayed where they were as the strip came in; the arrow, there once a row is chosen, is not
+ * up while the strip or the rows slide), and the strip there without its words (they fade in as it comes) */
+#define AN_STRIP_Y0 ((int)(MY(STRIP_YM - 2) * ((float)PAGE_TW / PAGE_W)))
+#define AN_STRIP_Y1 ((int)(MY(STRIP_YM + 41) * ((float)PAGE_TW / PAGE_W)))
+#define AN_STRIP_MAX_H 96
+static uint32_t s_strip_bare[PX_MAX_W * AN_STRIP_MAX_H * HD_MAX];
+static unsigned s_strip_bare_gen;      /* (counted at each copy: the slide's texture of it made again) */
+
+/* rgb at a (over nothing, or whole, the most of them: no mixing) over the texel c. (Rounded without lroundf: a call for
+ * each of a page's million texels, on a plain x86-64.) */
+static inline uint32_t over(uint32_t c, uint32_t rgb, float a)
+{
+    if (a >= 1)
+        return 0xFF000000u | (rgb & 0xFFFFFF);
+    if (!(c >> 24))
+        return (uint32_t)(a * 255 + 0.5f) << 24 | (rgb & 0xFFFFFF);
+    const float ca = (c >> 24) * (1 / 255.0f), oa = a + ca * (1 - a), t = oa > 0 ? a / oa : 0;
+    uint32_t o = (uint32_t)(oa * 255 + 0.5f) << 24;
+    for (int sh = 0; sh < 24; sh += 8) {
+        const float p = (float)(c >> sh & 255), q = (float)(rgb >> sh & 255);
+        o |= (uint32_t)(p + (q - p) * t + 0.5f) << sh;
+    }
+    return o;
+}
+
 static void page_fill(uint32_t *px, float x, float y, float w, float h,
                       uint32_t rgb, float a0, float a1)
 {
-    const float k = (float)PAGE_TW / PAGE_W;
+    const float k = (float)PX_TW / PAGE_W;
     int X0 = (int)(x * k), Y0 = (int)(y * k), X1 = (int)((x + w) * k), Y1 = (int)((y + h) * k);
-    for (int Y = Y0; Y < Y1 && Y < PAGE_TH; Y++)
-        for (int X = X0; X < X1 && X < PAGE_TW; X++) {
+    for (int Y = Y0; Y < Y1 && Y < PX_TH; Y++)
+        for (int X = X0; X < X1 && X < PX_TW; X++) {
             float t = (float)(X - X0) / (X1 - X0), a = a0 + (a1 - a0) * t;
-            uint32_t c = px[Y * PAGE_TW + X];
-            float ca = (c >> 24) / 255.0f, oa = a + ca * (1 - a);
-            uint32_t rgbmix = oa > 0 ? mix(c, rgb, a / oa) : rgb;
-            px[Y * PAGE_TW + X] = (uint32_t)lroundf(oa * 255) << 24 | (rgbmix & 0xFFFFFF);
+            px[Y * PX_TW + X] = over(px[Y * PX_TW + X], rgb, a);
         }
 }
 
-static void page_text(uint32_t *px, uint8_t *m, const char *s, float x, float base,
-                      float size, uint32_t rgb, int align)
+/* Text on the page; squeezed sideways down to min_sx before it is made smaller to fit (1: only smaller) */
+static float s_text_wide = 1.0f;       /* letters wider than the font's (the pause pages': as wide as the game's) */
+/* A line's letters as drawn, kept: at a move of the cursor most of a page's lines are drawn just where they were, and
+ * drawing the letters was half of the page's time. m's box (x0, y0)-(x1, y1), which is clear; false: not kept, to be
+ * drawn and then given to line_keep. The least recently used go. */
+#define LINES 192
+static struct { uint64_t key; uint32_t used; int w, h; uint8_t *px; char text[96]; } s_line[LINES];
+static uint32_t s_line_clock;
+static uint64_t line_key(const char *s, float size, float sx, float x, float base, int w, int h)
 {
-    const float k = (float)PAGE_TW / PAGE_W;
-    float w = text_width(&s_font_body, s, size * k, 1.0f);
+    const float f[4] = { size, sx, x, base };
+    const int i[5] = { w, h, s_hd, s_game_font, (int)s_ink_gen };
+    uint64_t k = 0xcbf29ce484222325ull;
+    for (const char *c = s; *c; c++)
+        k = (k ^ (uint8_t)*c) * 0x100000001b3ull;
+    for (size_t b = 0; b < sizeof f; b++)
+        k = (k ^ ((const uint8_t *)f)[b]) * 0x100000001b3ull;
+    for (size_t b = 0; b < sizeof i; b++)
+        k = (k ^ ((const uint8_t *)i)[b]) * 0x100000001b3ull;
+    return k ? k : 1;
+}
+static int line_kept(uint64_t key, const char *s, uint8_t *m, int x0, int y0, int x1, int y1)
+{
+    for (int i = 0; i < LINES; i++)
+        if (s_line[i].key == key && s_line[i].w == x1 - x0 && s_line[i].h == y1 - y0 && !strcmp(s_line[i].text, s)) {
+            for (int y = y0; y < y1; y++)
+                memcpy(m + (size_t)y * PX_TW + x0, s_line[i].px + (size_t)(y - y0) * (x1 - x0), (size_t)(x1 - x0));
+            s_line[i].used = ++s_line_clock;
+            return 1;
+        }
+    return 0;
+}
+static void line_keep(uint64_t key, const char *s, const uint8_t *m, int x0, int y0, int x1, int y1)
+{
+    int at = 0;
+    if (strlen(s) >= sizeof s_line[0].text)
+        return;
+    for (int i = 1; i < LINES; i++)
+        if (s_line[i].used < s_line[at].used)
+            at = i;
+    free(s_line[at].px);
+    s_line[at].key = 0;
+    s_line[at].used = 0;
+    if (!(s_line[at].px = malloc((size_t)(x1 - x0) * (y1 - y0))))
+        return;
+    for (int y = y0; y < y1; y++)
+        memcpy(s_line[at].px + (size_t)(y - y0) * (x1 - x0), m + (size_t)y * PX_TW + x0, (size_t)(x1 - x0));
+    s_line[at].key = key;
+    s_line[at].used = ++s_line_clock;
+    s_line[at].w = x1 - x0;
+    s_line[at].h = y1 - y0;
+    strcpy(s_line[at].text, s);
+}
+
+static int s_text_shadow;              /* texels: a black copy of the letters that far down and right, under them */
+static void page_text_sx(uint32_t *px, uint8_t *m, const char *s, float x, float base,
+                         float size, uint32_t rgb, int align, float min_sx)
+{
+    const float k = (float)PX_TW / PAGE_W;
+    float sx = min_sx >= 1.0f ? s_text_wide : 1.0f, w = text_width(&s_font_body, s, size * k, 1.0f) * sx;
     float room = (align == 2 ? x : align == 1 ? 2 * fminf(x, PAGE_W - x) : PAGE_W - x) - 4;
+    if (w > room * k && min_sx < 1.0f) {       /* narrower first */
+        sx = fmaxf(min_sx, room * k / w);
+        w *= sx;
+    }
     if (w > room * k) {                         /* narrowed to fit the page */
         size *= room * k / w;
         w = room * k;
     }
     float X = x * k - (align == 1 ? w / 2 : align == 2 ? w : 0);
-    memset(m, 0, PAGE_TW * PAGE_TH);
-    draw_text(m, PAGE_TW, PAGE_TH, &s_font_body, s, size * k, 1.0f, X, base * k);
+    /* Only the box the line is in is cleared and gone over (the mask is clear outside what the lines before
+     * used: draw_page clears it whole once): the whole page for each of a page's thirty lines took 13 ms, a
+     * frame late at every move of the cursor. */
+    int R0 = (int)floorf((base - 1.5f * size) * k) - 2, R1 = (int)ceilf((base + 0.75f * size) * k) + 4;
+    int C0 = (int)floorf(X) - 8, C1 = (int)ceilf(X + w) + 12;
+    const int e = s_hd;                         /* (one of the page's texels) */
+    R0 = R0 < e ? e : R0;
+    R1 = R1 > PX_TH ? PX_TH : R1;
+    C0 = C0 < e ? e : C0;
+    C1 = C1 > PX_TW ? PX_TW : C1;
+    if (R0 >= R1 || C0 >= C1)
+        return;
+    const uint64_t key = line_key(s, size * k, sx, X, base * k, C1 - C0 + e, R1 - R0 + e);
+    if (!line_kept(key, s, m, C0 - e, R0 - e, C1, R1)) {
+        for (int Y = R0 - e; Y < R1; Y++)
+            memset(m + Y * PX_TW + C0 - e, 0, (size_t)(C1 - C0 + e));
+        draw_text(m, PX_TW, PX_TH, &s_font_body, s, size * k, sx, X, base * k);
+        line_keep(key, s, m, C0 - e, R0 - e, C1, R1);
+    }
+    if (s_text_shadow > 0) {                   /* (page_text_sh: its black copy from the same letters, moved) */
+        const int sd = s_text_shadow;
+        for (int pass = 0; pass < 2; pass++) { /* its soft edge, then its letters */
+            const int o = sd + (pass ? 0 : s_hd);
+            const float f = pass ? 1.0f : 0.6f;
+            for (int Y = R0 - e + o; Y < R1 + o && Y < PX_TH; Y++)
+                for (int Xp = C0 - e + o; Xp < C1 + o && Xp < PX_TW; Xp++) {
+                    uint8_t v = m[(Y - o) * PX_TW + Xp - o];
+                    if (v)
+                        px[Y * PX_TW + Xp] = over(px[Y * PX_TW + Xp], 0, v / 255.0f * f);
+                }
+        }
+    }
     /* A soft dark edge under the letters, as the game's text has. */
-    for (int Y = 1; Y < PAGE_TH; Y++)
-        for (int Xp = 1; Xp < PAGE_TW; Xp++) {
-            uint8_t v = m[(Y - 1) * PAGE_TW + Xp - 1];
-            if (v) {
-                uint32_t c = px[Y * PAGE_TW + Xp];
-                float ca = (c >> 24) / 255.0f, a = v / 255.0f * 0.6f;
-                float oa = a + ca * (1 - a);
-                uint32_t mm = oa > 0 ? mix(c, 0x000000, a / oa) : 0;
-                px[Y * PAGE_TW + Xp] = (uint32_t)lroundf(oa * 255) << 24 | (mm & 0xFFFFFF);
-            }
+    for (int Y = R0; Y < R1; Y++)
+        for (int Xp = C0; Xp < C1; Xp++) {
+            uint8_t v = m[(Y - e) * PX_TW + Xp - e];
+            if (v)
+                px[Y * PX_TW + Xp] = over(px[Y * PX_TW + Xp], 0, v / 255.0f * 0.6f);
         }
-    for (int i = 0; i < PAGE_TW * PAGE_TH; i++)
-        if (m[i]) {
-            uint32_t c = px[i];
-            float ca = (c >> 24) / 255.0f, a = m[i] / 255.0f, oa = a + ca * (1 - a);
-            uint32_t mm = mix(c, rgb, a / oa);
-            px[i] = (uint32_t)lroundf(oa * 255) << 24 | (mm & 0xFFFFFF);
-        }
+    for (int Y = R0 - e; Y < R1; Y++)
+        for (int i = Y * PX_TW + C0 - e; i < Y * PX_TW + C1; i++)
+            if (m[i])
+                px[i] = over(px[i], rgb, m[i] / 255.0f);
 }
 
-#define ROW_Y0 50
+static void page_text(uint32_t *px, uint8_t *m, const char *s, float x, float base,
+                      float size, uint32_t rgb, int align)
+{
+    page_text_sx(px, m, s, x, base, size, rgb, align, 1.0f);
+}
+
 #define ROW_H  27
-#define SET_ROW_H 24                    /* the settings' rows: eight in the room of seven */
-#define SET_HELP_Y (ROW_Y0 + 217)       /* their help, clear of the prompts below */
-#define STRIP_Y 6                 /* the categories' strip */
-#define STRIP_H 26
-#define STRIP_X0 14               /* where its first word starts, and the gap */
-#define STRIP_GAP 26
+/* The settings' rows on the game's plates: SET_SHOWN of them, scrolled to keep the chosen one in
+ * sight (more above or below: the game's arrow plates) */
+#define SET_SHOWN 7
+#define SET_X1M 522                     /* the rows' right (the menu's units: the description right of them) */
+#define SET_VAL_XM 422                  /* the values' centre, the arrows 64 either side */
+#define SET_VAL_W 112                   /* their room: smaller to fit it */
+static int s_set_top[CATS];
+static int set_top(int cat, int n, int row)
+{
+    int *t = &s_set_top[cat];
+    if (row >= 0 && row < *t)
+        *t = row;
+    if (row >= *t + SET_SHOWN)
+        *t = row - SET_SHOWN + 1;
+    if (*t > n - SET_SHOWN)
+        *t = n - SET_SHOWN;
+    if (*t < 0)
+        *t = 0;
+    return *t;
+}
 
 /* The strip's words: where each starts and ends, in page units. */
 static float s_cat_x[CATS][2];
+/* Cheats on the strip only once they are unlocked: "Do you want to use cheats?" Yes in RECOMP SETTINGS
+ * (src/pc_menu.c), or one already on (ngb_cheats_unlocked). Until then the pause menu has no Cheats at all. */
+int ngb_cheats_unlocked(void);        /* src/ingame_menu.c */
+static int cat_shown(int c) { return c != CAT_CHEAT || ngb_cheats_unlocked(); }
 
 /* row -1 is the strip. */
 /* ---------- Controls ---------- */
@@ -869,7 +1396,6 @@ static float s_cat_x[CATS][2];
 #define CTL_Y0 74
 #define CTL_SHOWN 6
 #define CTL_NAME_X 14
-static const float s_ctl_cx[3] = { 252, 343, 420 }, s_ctl_w[3] = { 88, 88, 56 };
 static int s_ctl_col, s_ctl_top;
 
 static void ctl_scroll(int row)
@@ -886,237 +1412,1219 @@ static void ctl_scroll(int row)
 static void page_text_fit(uint32_t *px, uint8_t *m, const char *t, float x, float base, float size,
                           uint32_t rgb, int align, float maxw)
 {
-    const float k = (float)PAGE_TW / PAGE_W;
+    const float k = (float)PX_TW / PAGE_W;
     float w = text_width(&s_font_body, t, size * k, 1.0f) / k;
     if (w > maxw)
         size *= maxw / w;
     page_text(px, m, t, x, base, size, rgb, align);
 }
 
-static int picture_icon(uint32_t *px, int pw, int ph, float x0, float y0, float x1, float y1, const char *name,
-                        float at[4]);
-static void key_icon(uint32_t *px, int pw, int ph, float x0, float y0, float x1, float y1, int in);
+static int s_plates_options;            /* the page drawn is over the Options menu (ov_draw), not the pause menu */
+static void page_upload(const uint32_t *px);   /* the page drawn, to its texture's tiles */
+static int pgt_ready(void);
+static int sl_ready(void);
+static void sel_glow(int focused);   /* the chosen row's blue, and the category's (below) */
+/* The chosen category's name on the strip, while the page has the pad: as the game's sub-page's name while its
+ * list is chosen, white letters over the game's own violet haze (sprite HEAD_GLOW), the haze pulsing with the
+ * row's blue (its letters do not). The letters are a sprite of ours over the page (GH_SPRITE + 1), from s_head
+ * (page units: the box's left and top) and s_head_w x s_head_h texels of its texture; s_head_cx the word's middle. */
+static float s_head[2], s_head_cx, s_head_tw;
+static int s_head_on, s_head_w, s_head_h;
+#define GH_TW 512                     /* the haze in its top half, the letters in its bottom one */
+#define GH_TH 256
+static uint32_t s_gh_px[GH_TW * GH_TH * HD_MAX * HD_MAX];
+static int gh_ready(void);
+static void gh_upload(void);
+
+/* ---------- the game's pieces on the page ----------
+ *
+ * The settings' page is drawn with the pause menu's own pieces, as its Weapon page has them: each row on the
+ * lists' plate (sprite 0x187, its plain part, stretched; 0x186, its end with the ornament), the categories on the
+ * strip the sub-pages' names are on (0x183, 0x185 stretched, 0x184), and 0x1F1, the plate with the arrow under a
+ * list longer than it shows (turned over above it). Their texels are read once (the pause menu has them loaded
+ * while its pages are drawn) and laid onto the page's texture. */
+
+typedef struct { uint32_t id; uint32_t *px; int w, h; float u0, v0, u1, v1; } Piece;
+
+int ngb_spr_sprite(const char *name, uint32_t **px, int *w, int *h, float uv[4]);   /* src/quick_ui.c */
+#define FILE_PIECE 0x10000                /* | n: option.spr's sprite n, read from the player's spr.afs */
+
+/* At High: the part of the texture the piece is (and two texels round it, for the filter), from the texture pack's
+ * picture of it when it has a larger one, else enlarged here */
+static Piece piece_large(Piece p, uint32_t hdr, uint32_t pal)
+{
+    extern uint32_t *ngb_texpack_picture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h);
+    int pw = 0, ph = 0, n = 1;
+    uint32_t *pack = hdr ? ngb_texpack_picture(hdr, pal, &pw, &ph) : NULL;
+    if (pack && (pw < 2 * p.w || pw % p.w || ph / p.h != pw / p.w || ph % p.h)) {   /* (no larger, or another shape) */
+        free(pack);
+        pack = NULL;
+    }
+    if (pack)
+        n = pw / p.w;
+    int x0 = (int)floorf(fminf(p.u0, p.u1) * p.w) - 2, x1 = (int)ceilf(fmaxf(p.u0, p.u1) * p.w) + 2;
+    int y0 = (int)floorf(fminf(p.v0, p.v1) * p.h) - 2, y1 = (int)ceilf(fmaxf(p.v0, p.v1) * p.h) + 2;
+    x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > p.w ? p.w : x1, y1 = y1 > p.h ? p.h : y1;
+    const int down = n > HD_UP ? n / HD_UP : 1;        /* (a much larger one: averaged, not skipped through) */
+    int w = (x1 - x0) * n / down, h = (y1 - y0) * n / down;
+    uint32_t *o = w > 0 && h > 0 ? malloc(sizeof *o * w * h) : NULL;
+    if (!o) {
+        free(pack);
+        return p;
+    }
+    const uint32_t *src = pack ? pack : p.px;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint32_t a = 0, r = 0, g = 0, b = 0;
+            for (int j = 0; j < down; j++)
+                for (int i = 0; i < down; i++) {
+                    const uint32_t c = src[(size_t)(y0 * n + y * down + j) * (p.w * n) + x0 * n + x * down + i], ca = c >> 24;
+                    a += ca;
+                    r += (c >> 16 & 255) * ca;
+                    g += (c >> 8 & 255) * ca;
+                    b += (c & 255) * ca;
+                }
+            o[(size_t)y * w + x] = down == 1 ? src[(size_t)(y0 * n + y) * (p.w * n) + x0 * n + x]
+                                 : a ? (a / (down * down)) << 24 | (r / a) << 16 | (g / a) << 8 | b / a : 0;
+        }
+    if (!pack)
+        o = enlarge_px(o, &w, &h);
+    free(pack);
+    const float fw = (float)(x1 - x0), fh = (float)(y1 - y0);
+    p.u0 = (p.u0 * p.w - x0) / fw, p.u1 = (p.u1 * p.w - x0) / fw;
+    p.v0 = (p.v0 * p.h - y0) / fh, p.v1 = (p.v1 * p.h - y0) / fh;
+    free(p.px);
+    p.px = o, p.w = w, p.h = h;
+    return p;
+}
+
+static unsigned s_piece_gen;           /* counted as the pieces are read again (page_plate's kept ones) */
+static const Piece *piece_read(uint32_t id)
+{
+    static Piece cache[16];
+    static int file_failed, was = -1;
+    const int now = s_hd > 1 ? s_hd << 1 | pgraph_vk_texpack_enabled() : 0;
+    if (was != now) {                                  /* (Menu Resolution, or at High the pack: read again) */
+        was = now;
+        for (int i = 0; i < 16; i++)
+            free(cache[i].px);
+        memset(cache, 0, sizeof cache);
+        s_piece_gen++;
+    }
+    for (int i = 0; i < 16; i++)
+        if (cache[i].id == id && cache[i].px)
+            return &cache[i];
+    if (id & FILE_PIECE) {                             /* (a menu's piece that is not loaded where it is drawn) */
+        char name[32];
+        float uv[4];
+        uint32_t *fp;
+        int fw, fh;
+        snprintf(name, sizeof name, "option.spr#%u", id & 0xFFFF);
+        if (file_failed || !ngb_spr_sprite(name, &fp, &fw, &fh, uv)) {
+            file_failed = 1;
+            return NULL;
+        }
+        for (int i = 0; i < 16; i++)
+            if (!cache[i].px) {
+                cache[i] = (Piece){ id, fp, fw, fh, uv[0], uv[1], uv[2], uv[3] };
+                if (s_hd > 1)
+                    cache[i] = piece_large(cache[i], 0, 0);
+                return &cache[i];
+            }
+        free(fp);
+        return NULL;
+    }
+    uint32_t d = sprite_def(id);
+    if (!d)
+        return NULL;
+    uint32_t ti = MEM32(d + 0x10), hdr = ti < PT_TEX ? MEM32(0x8DBB28 + ti * 8) : 0;   /* (the game's textures only) */
+    int w, h;
+    uint32_t *px = hdr ? read_texture(hdr, MEM32(0x8DBB2C + ti * 8), &w, &h) : NULL;
+    if (!px)
+        return NULL;
+    int ink = 0;                                       /* (not filled in yet: read again next time) */
+    for (int i = 0; i < w * h && !ink; i++)
+        ink = (px[i] >> 24) != 0;
+    if (!ink) {
+        free(px);
+        return NULL;
+    }
+    for (int i = 0; i < 16; i++)
+        if (!cache[i].px) {
+            cache[i] = (Piece){ id, px, w, h, MEMF(d), MEMF(d + 4), MEMF(d + 8), MEMF(d + 12) };
+            if (s_hd > 1)
+                cache[i] = piece_large(cache[i], hdr, MEM32(0x8DBB2C + ti * 8));
+            return &cache[i];
+        }
+    free(px);
+    return NULL;
+}
+
+/* A piece; one not readable yet (its menu's textures not loaded) tried again at every 30th ask, not every frame */
+static const Piece *piece(uint32_t id)
+{
+    static uint32_t miss_id[8], miss_n[8];
+    const int m = (int)(id % 8);
+    if (miss_id[m] == id && ++miss_n[m] % 30)
+        return NULL;
+    const Piece *p = piece_read(id);
+    miss_id[m] = p ? (miss_id[m] == id ? 0 : miss_id[m]) : id;
+    return p;
+}
+
+/* The piece's texels from (u0, v0) to (u1, v1) -- its own, as fractions of them -- over the page's (x, y, w, h)
+ * (page units), bilinear, brightness bright; flip turns it upside down. */
+static float s_tint[3] = { 1, 1, 1 };   /* page_piece's colour, times its own */
+static void page_piece(uint32_t *px, uint32_t id, float x, float y, float w, float h,
+                       float fu0, float fv0, float fu1, float fv1, float bright, int flip)
+{
+    const Piece *g = piece(id);
+    if (!g || w <= 0 || h <= 0)
+        return;
+    const float k = (float)PX_TW / PAGE_W;
+    const float u0 = g->u0 + (g->u1 - g->u0) * fu0, u1 = g->u0 + (g->u1 - g->u0) * fu1;
+    const float v0 = g->v0 + (g->v1 - g->v0) * fv0, v1 = g->v0 + (g->v1 - g->v0) * fv1;
+    int X0 = (int)floorf(x * k), X1 = (int)ceilf((x + w) * k), Y0 = (int)floorf(y * k), Y1 = (int)ceilf((y + h) * k);
+    if (X0 < 0) X0 = 0;
+    if (Y0 < 0) Y0 = 0;
+    if (X1 > PX_TW) X1 = PX_TW;
+    if (Y1 > PX_TH) Y1 = PX_TH;
+    /* (each column's texels and weight worked out once, not for every texel) */
+    static int cx0[PX_MAX_W], cx1[PX_MAX_W];
+    static float cax[PX_MAX_W];
+    static uint8_t cin[PX_MAX_W];
+    for (int X = X0; X < X1; X++) {
+        float fx = ((X + 0.5f) / k - x) / w;
+        cin[X] = fx >= 0 && fx <= 1;
+        float tx = (u0 + (u1 - u0) * fx) * g->w - 0.5f;
+        int ix = (int)floorf(tx);
+        cax[X] = tx - ix;
+        cx0[X] = ix < 0 ? 0 : ix >= g->w ? g->w - 1 : ix;
+        cx1[X] = ix + 1 < 0 ? 0 : ix + 1 >= g->w ? g->w - 1 : ix + 1;
+    }
+    const float tint[3] = { bright * s_tint[0], bright * s_tint[1], bright * s_tint[2] };
+    for (int Y = Y0; Y < Y1; Y++) {
+        float fy = ((Y + 0.5f) / k - y) / h;
+        if (fy < 0 || fy > 1)
+            continue;
+        if (flip)
+            fy = 1 - fy;
+        float ty = (v0 + (v1 - v0) * fy) * g->h - 0.5f;
+        const int iy = (int)floorf(ty);
+        const float ay = ty - iy;
+        const int sy0 = iy < 0 ? 0 : iy >= g->h ? g->h - 1 : iy, sy1 = iy + 1 < 0 ? 0 : iy + 1 >= g->h ? g->h - 1 : iy + 1;
+        const uint32_t *r0 = g->px + (size_t)sy0 * g->w, *r1 = g->px + (size_t)sy1 * g->w;
+        uint32_t *dst = px + (size_t)Y * PX_TW;
+        for (int X = X0; X < X1; X++) {
+            if (!cin[X])
+                continue;
+            const float ax = cax[X];
+            const uint32_t c4[4] = { r0[cx0[X]], r0[cx1[X]], r1[cx0[X]], r1[cx1[X]] };
+            if (c4[0] == c4[1] && c4[0] == c4[2] && c4[0] == c4[3]) {   /* (its flat parts, most of a plate) */
+                if (c4[0] >> 24) {
+                    uint32_t rgb = 0;
+                    for (int c = 0; c < 3; c++) {
+                        const float v = (c4[0] >> (16 - 8 * c) & 255) * tint[c];
+                        rgb = rgb << 8 | (uint32_t)(v > 255 ? 255 : v + 0.001f);
+                    }
+                    dst[X] = over(dst[X], rgb, (c4[0] >> 24) * (1 / 255.0f));
+                }
+                continue;
+            }
+            const float wg[4] = { (1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay };
+            float acc[4] = { 0, 0, 0, 0 };
+            for (int q = 0; q < 4; q++) {
+                const uint32_t c = c4[q];
+                const float a = (c >> 24) * (1 / 255.0f) * wg[q];
+                acc[0] += a;
+                acc[1] += (c >> 16 & 255) * a;
+                acc[2] += (c >> 8 & 255) * a;
+                acc[3] += (c & 255) * a;
+            }
+            if (acc[0] <= 0.002f)
+                continue;
+            const float a = acc[0] > 1 ? 1 : acc[0], inv = 1 / acc[0];
+            uint32_t rgb = 0;
+            for (int c = 0; c < 3; c++) {
+                float v = acc[1 + c] * inv * tint[c];
+                rgb = rgb << 8 | (uint32_t)(v > 255 ? 255 : v);
+            }
+            dst[X] = over(dst[X], rgb, a);
+        }
+    }
+}
+
+/* ---------- the pause menu's pages, laid out as the game's ----------
+ *
+ * The page's texture is drawn larger, from (PG_X, PG_Y) at PG_S, over the tab's whole page as the game's own pages
+ * have it (the Weapon page: its sub-pages' strip at the top, its list on the left, the arrow plate under the list in
+ * its middle, the description low on the right). The places below are the menu's units (720 x 480), measured from
+ * the Weapon page, turned into the page's by MX, MY and MU. The pieces are drawn at the game's own size: its strip
+ * (0x187, its plain part, stretched; 0x186 its end with the ornament), its rows' plates (0x183 the left end, 0x185
+ * stretched, 0x184 the right end), 0x1F1 the arrow plate. Over the Options menu (RECOMP SETTINGS' Controls panel,
+ * ov_draw) the rows are that menu's value bars instead (0x246, its end 0x247). */
+#define PG_X 16
+#define PG_Y 118
+#define PG_S (664.0f / PAGE_W)
+#define MX(x) (((x) - PG_X) / PG_S)
+#define MY(y) (((y) - PG_Y) / PG_S)
+#define MU(v) ((v) / PG_S)
+#define L_X0 66                       /* the list's rows: their left */
+#define L_Y0 174                      /* the first's top */
+#define L_PITCH 30
+#define L_TEXT_X 109                  /* their names: clear of the plate's hooked end, as the game's */
+#define L_TEXT 14.5f                  /* the letters, in the page's units: capitals 13.5 of the menu's tall, as the game's */
+#define STRIP_X0M 16                  /* the strip, as the Weapon page's: from under the ornament, faded in */
+#define STRIP_X1M 650
+#define STRIP_YM 120
+#define DESC_X 548                    /* the description, low on the right (page_desc) */
+#define DESC_X1 672                   /* (inside the page: it ends at menu 680, PAGE_W; past it a line was made smaller) */
+#define DESC_BOTTOM 360                 /* its last line's base, over the information line */
+
+/* Plates there are: the pause menu's (its pages up), or else the Options menu's value bar */
+static int plate_kind(void)
+{
+    /* (each menu's own only: the other's textures are not loaded, or stale, while it is up) */
+    if (s_plates_options)
+        return piece(0x246) && piece(0x247) ? 2 : 0;
+    return piece(0x183) && piece(0x184) && piece(0x185) ? 1 : 0;
+}
+
+static int piece_ok(uint32_t id) { (void)id; return plate_kind() != 0; }
+
+/* The chosen row's (or cell's) inside, page units: the pulsing blue drawn there under the page each frame (sel_glow) */
+static float s_glow[4];
+static int s_glow_on;
+/* ... and its shape there: how much of each texel (GLM_W x GLM_H over s_glow) is the plate's inside */
+#define GLM_W 256                     /* (fewer texels than the page has pixels there: every one reached) */
+#define GLM_H 32
+static uint8_t s_glow_mask[GLM_W * GLM_H];
+static int s_glow_dirty;
+
+/* The blue over all of the cell (x0, y0)-(x1, y1), page units: Controls' chosen key or button */
+static void glow_cell(float x0, float y0, float x1, float y1)
+{
+    s_glow[0] = x0; s_glow[1] = y0; s_glow[2] = x1; s_glow[3] = y1;
+    memset(s_glow_mask, 255, sizeof s_glow_mask);
+    s_glow_on = 1;
+    s_glow_dirty = 1;
+}
+
+/* A row's plate from x0 to x1 (page units), its top at y; chosen (bright over 1): larger, as the game's, its inside
+ * left clear for the blue */
+/* The pause menu's rows as the game's lists draw them (measured on its Map and Weapon pages, 16:9): the plate's
+ * pieces at 0.78 of their texels' width and 0.81 of their height (25 of the menu's units tall, 30 apart), the name's
+ * base 23 under the row's top. The chosen one 1.25 times larger: about its middle up and down, and sideways about
+ * a point 22.6 into it, so its hooked end goes out a little to the left and its right end far to the right; its
+ * name 1.25 times larger, where it was. The rows above it go up 3, those below down 1, making room for it. */
+#define PL_SX 0.78f
+#define PL_SY 0.81f
+#define PL_SEL 1.25f
+#define PL_PIVOT 22.6f
+#define L_BASE 23.0f
+#define SEL_X0(x0) ((x0) - MU(PL_PIVOT) * (PL_SEL - 1))
+#define SEL_X1(x0, x1) ((x0) + MU(PL_PIVOT) + ((x1) - (x0) - MU(PL_PIVOT)) * PL_SEL)
+static float row_dy(int i, int chosen)
+{
+    return chosen < 0 || s_plates_options ? 0 : i < chosen ? -MU(3) : i > chosen ? MU(1) : 0;
+}
+/* A chosen row's name: larger, and lowered by as much as it grows about its capitals' middle (a capital's about
+ * 0.62 of the size), so it stays in the middle of its larger plate. (The Options menu's: a little larger only,
+ * its bars not made larger.) */
+#define SEL_TEXT (s_plates_options ? 1.1f : PL_SEL)
+#define SEL_DROP(size) (s_plates_options ? (size) * 0.1f * 0.35f + MU(1.5f) : (size) * (PL_SEL - 1) * 0.31f)
+/* and on the Options menu moved right as far as its plate's inside goes (its end piece 15% wider, the inside
+ * starting about 0.8 into it); on the pause menu's, where the game's is: as good as where it was */
+#define SEL_DX (s_plates_options ? MU(63) * 0.15f * 0.8f + MU(2) : -MU(1.4f))
+
+/* The chosen plate, drawn alone (its inside found without its neighbours' frames in it), then laid over the page */
+static uint32_t s_plate_px[PX_MAX_W * PX_MAX_H];
+static uint8_t s_plate_in[PX_MAX_W * PX_MAX_H];   /* (High) its inside, and the texels by it */
+#define PLATE_W 2048
+#define PLATE_H 200
+/* At High a plate is put on whole texels (a sixth of a menu unit off at most), so a list's rows are all the same picture:
+ * drawn once and kept -- the last few widths of them, the chosen one apart with its inside (by box) and its glow's shape */
+typedef struct { float x0, x1; int sel, w, h; unsigned gen, used; uint32_t *px; uint8_t *in, mask[GLM_W * GLM_H]; } KeptPlate;
+static KeptPlate s_plate[6];
+static KeptPlate *plate_kept(float x0, float x1, int sel, int w, int h, int *have)
+{
+    static unsigned clock;
+    KeptPlate *p = &s_plate[0];
+    *have = 0;
+    for (int i = 0; i < 6; i++) {
+        KeptPlate *q = &s_plate[i];
+        if (q->px && q->x0 == x0 && q->x1 == x1 && q->sel == sel && q->w == w && q->h == h && q->gen == s_piece_gen) {
+            q->used = ++clock;
+            *have = 1;
+            return q;
+        }
+        if (q->used < p->used)
+            p = q;
+    }
+    free(p->px);
+    free(p->in);
+    p->px = malloc(sizeof *p->px * (size_t)w * h);
+    p->in = sel ? malloc((size_t)w * h) : NULL;
+    if (!p->px || (sel && !p->in)) {
+        free(p->px);
+        free(p->in);
+        p->px = NULL;
+        p->in = NULL;
+        return NULL;
+    }
+    p->x0 = x0, p->x1 = x1, p->sel = sel, p->w = w, p->h = h, p->gen = s_piece_gen, p->used = ++clock;
+    return p;
+}
+
+/* c over u, each part see-through */
+static inline uint32_t plate_over(uint32_t c, uint32_t u)
+{
+    if (!(u >> 24) || (c >> 24) == 255)
+        return c;
+    return over(u, c, (c >> 24) * (1 / 255.0f));
+}
+
+static void page_plate_at(uint32_t *px, float x0, float x1, float y, float bright);
+static void page_plate(uint32_t *px, float x0, float x1, float y, float bright)
+{
+    if (s_hd == 1 || plate_kind() != 1) {
+        page_plate_at(px, x0, x1, y, bright);
+        return;
+    }
+    const float k = (float)PX_TW / PAGE_W;
+    const int sel = bright > 1.0f;
+    const float h = MU(32) * PL_SY * (sel ? PL_SEL : 1), at = y + (MU(32) - h) / 2 + MU(0.8f);
+    const float top = roundf(at * k);                  /* (its top, whole texels) */
+    y += top / k - at;
+    int X0 = (int)(x0 * k) - 1, X1 = (int)ceilf(x1 * k) + 1, Y0 = (int)top - 2, H = (int)ceilf(h * k) + 4;
+    X0 = X0 < 0 ? 0 : X0;
+    X1 = X1 > PX_TW ? PX_TW : X1;
+    int have;
+    KeptPlate *p = Y0 >= 0 && Y0 + H <= PX_TH && X1 > X0 ? plate_kept(x0, x1, sel, X1 - X0, H, &have) : NULL;
+    if (!p) {
+        page_plate_at(px, x0, x1, y, bright);
+        return;
+    }
+    const int W = p->w;
+    if (!have) {                                       /* drawn alone, over nothing, and kept */
+        static uint32_t alone[PX_MAX_W * PX_MAX_H];
+        for (int Y = Y0; Y < Y0 + H; Y++) {
+            memset(alone + (size_t)Y * PX_TW + X0, 0, sizeof *px * W);
+            memset(s_plate_in + (size_t)Y * PX_TW + X0, 0, W);
+        }
+        page_plate_at(alone, x0, x1, y, bright);
+        for (int Y = 0; Y < H; Y++)
+            memcpy(p->px + (size_t)Y * W, alone + (size_t)(Y0 + Y) * PX_TW + X0, sizeof *px * W);
+        if (sel) {
+            memcpy(p->mask, s_glow_mask, sizeof p->mask);
+            for (int Y = 0; Y < H; Y++)
+                memcpy(p->in + (size_t)Y * W, s_plate_in + (size_t)(Y0 + Y) * PX_TW + X0, W);
+        }
+    }
+    if (sel) {
+        const float r = MU(64) * PL_SX * PL_SEL, l = MU(63) * PL_SX * PL_SEL;
+        s_glow[0] = x0 + l * 0.04f;                    /* (as page_plate_at has it) */
+        s_glow[1] = top / k + h * 0.03f;
+        s_glow[2] = x1 - r * 0.04f;
+        s_glow[3] = top / k + h * 0.97f;
+        memcpy(s_glow_mask, p->mask, sizeof s_glow_mask);
+        s_glow_on = 1;
+        s_glow_dirty = 1;
+    }
+    for (int Y = 0; Y < H; Y++) {
+        uint32_t *d = px + (size_t)(Y0 + Y) * PX_TW + X0;
+        const uint32_t *c = p->px + (size_t)Y * W;
+        const uint8_t *in = p->in ? p->in + (size_t)Y * W : NULL;
+        for (int X = 0; X < W; X++)
+            if (in && in[X])                           /* (the chosen one's inside: nothing under it shows) */
+                d[X] = c[X];
+            else if (c[X] >> 24)
+                d[X] = plate_over(c[X], d[X]);
+    }
+}
+
+static void page_plate_at(uint32_t *px, float x0, float x1, float y, float bright)
+{
+    if (plate_kind() == 2) {                           /* (the Options bar: rows 0-35 of 64, its end 18 texels) */
+        const float s = 0.75f, end = 18 * s;
+        page_piece(px, 0x246, x0, y - 1, x1 - end - x0 + 1, 36 * s, 0, 0, 1, 36 / 64.0f, bright, 0);
+        page_piece(px, 0x247, x1 - end, y - 1, end, 36 * s, 0, 0, 1, 36 / 64.0f, bright, 0);
+        return;
+    }
+    const int sel = bright > 1.0f;
+    const float sx = PL_SX * (sel ? PL_SEL : 1), sy = PL_SY * (sel ? PL_SEL : 1);
+    const float l = MU(63) * sx, r = MU(64) * sx, h = MU(32) * sy;
+    y += (MU(32) - h) / 2 + MU(0.8f);                  /* (about the row's middle, as at the texels' size; and
+                                                        *  0.8 lower, where the game's are) */
+    uint32_t *const page = px;
+    int BX0 = 0, BY0 = 0, BX1 = 0, BY1 = 0;            /* (the chosen plate's box, texels) */
+    if (sel) {                                         /* drawn alone first: larger than a row, it goes over its */
+        const float k = (float)PX_TW / PAGE_W;       /* neighbours, and their frames are not its inside's walls */
+        BX0 = (int)(x0 * k) - 1, BX1 = (int)ceilf(x1 * k) + 1, BY0 = (int)(y * k) - 1, BY1 = (int)ceilf((y + h) * k) + 1;
+        BX0 = BX0 < 0 ? 0 : BX0;
+        BY0 = BY0 < 0 ? 0 : BY0;
+        BX1 = BX1 > PX_TW ? PX_TW : BX1;
+        BY1 = BY1 > PX_TH ? PX_TH : BY1;
+        for (int Y = BY0; Y < BY1; Y++)
+            memset(s_plate_px + (size_t)Y * PX_TW + BX0, 0, sizeof *px * (size_t)(BX1 > BX0 ? BX1 - BX0 : 0));
+        px = s_plate_px;
+        s_glow[0] = x0 + l * 0.04f;                    /* (the plate's whole box: the fill below stops at its frame) */
+        s_glow[1] = y + h * 0.03f;
+        s_glow[2] = x1 - r * 0.04f;
+        s_glow[3] = y + h * 0.97f;
+        s_glow_on = 1;
+    } else {
+        /* (as dark inside as the game's, nearly black, and from frame to frame: under the frame's inner edge all
+         *  round, else the page showed red between them) */
+        page_fill(px, x0 + l * 0.48f, y + h * (2.0f / 32), x1 - x0 - l * 0.48f - r * 0.28f, h * (27.0f / 32),
+                  0x080203, 0.93f, 0.93f);
+    }
+    /* the three pieces edge to edge (overlapped, their edges showed as lines), the middle from its inside only */
+    page_piece(px, 0x183, x0, y, l, h, 0, 0, 1, 1, 1.0f, 0);
+    page_piece(px, 0x185, x0 + l, y, x1 - x0 - l - r, h, 0.2f, 0, 0.8f, 1, 1.0f, 0);
+    page_piece(px, 0x184, x1 - r, y, r, h, 0, 0, 1, 1, 1.0f, 0);
+    if (sel) {                                         /* its inside let through, for the blue under it: the blue's shape */
+        /* (the inside: within the plate's outline -- along each line and each column, between its first and last
+         * texel of the plate -- and not its silver frame; the plate's middle is see-through, so not by its alpha) */
+        const float k = (float)PX_TW / PAGE_W;
+        const float gx0 = s_glow[0], gy0 = s_glow[1], gx1 = s_glow[2], gy1 = s_glow[3];
+        int X0 = (int)(gx0 * k), X1 = (int)(gx1 * k), Y0 = (int)(gy0 * k), Y1 = (int)(gy1 * k);
+        X0 = X0 < 0 ? 0 : X0; Y0 = Y0 < 0 ? 0 : Y0;
+        X1 = X1 > PX_TW ? PX_TW : X1; Y1 = Y1 > PX_TH ? PX_TH : Y1;
+        memset(s_glow_mask, 0, sizeof s_glow_mask);
+        s_glow_dirty = 1;
+        static uint16_t hits[GLM_W * GLM_H], all[GLM_W * GLM_H];
+        memset(hits, 0, sizeof hits);
+        memset(all, 0, sizeof all);
+        if (X1 - X0 < 2 || Y1 - Y0 < 2 || X1 - X0 > PLATE_W || Y1 - Y0 > PLATE_H) {
+            for (int Y = BY0; Y < BY1 && s_hd > 1; Y++)
+                memset(s_plate_in + (size_t)Y * PX_TW + BX0, 0, (size_t)(BX1 - BX0));
+            for (int Y = BY0; Y < BY1; Y++)            /* (no inside found: the plate over the page as it is) */
+                for (int X = BX0; X < BX1; X++)
+                    if (s_plate_px[(size_t)Y * PX_TW + X] >> 24)
+                        page[(size_t)Y * PX_TW + X] = s_plate_px[(size_t)Y * PX_TW + X];
+            return;
+        }
+        /* (filled from the plate's middle outwards up to its frame: its ends' hooks and caps kept out) */
+        static int stack[PLATE_W * PLATE_H];
+        static uint8_t seen[PLATE_W * PLATE_H];
+        const int W = X1 - X0, H = Y1 - Y0;
+        memset(seen, 0, (size_t)W * H);
+        /* (the plate's inside is a hole in it, closed all round: its own see-through texels, the gloss line in it
+         *  half so; the plate is left as it is, its gloss over the blue as the game's) */
+        #define OPAQ(X, Y) ((X) >= X0 && (X) < X1 && (Y) >= Y0 && (Y) < Y1 && (px[(Y) * PX_TW + (X)] >> 24) > 150)
+        /* (a texel next to the frame counts as frame: drawn larger, a thin line or a diagonal of it blends through) */
+        #define WALL(X, Y) (OPAQ(X, Y) || OPAQ((X) - 1, Y) || OPAQ((X) + 1, Y) || OPAQ(X, (Y) - 1) || OPAQ(X, (Y) + 1) || \
+                            OPAQ((X) - 1, (Y) - 1) || OPAQ((X) + 1, (Y) - 1) || OPAQ((X) - 1, (Y) + 1) || OPAQ((X) + 1, (Y) + 1))
+        int sp = 0;
+        for (int dx = -W / 4; dx <= W / 4; dx += 8) {     /* (seeds along the middle line, off the frame) */
+            int X = X0 + W / 2 + dx, Y = Y0 + H / 2;
+            if (!WALL(X, Y) && !seen[(Y - Y0) * W + X - X0]) {
+                seen[(Y - Y0) * W + X - X0] = 1;
+                stack[sp++] = (Y - Y0) * W + X - X0;
+            }
+        }
+        while (sp > 0) {
+            int at = stack[--sp], X = X0 + at % W, Y = Y0 + at / W;
+            int mx = (int)((X / k - gx0) / (gx1 - gx0) * GLM_W), my = (int)((Y / k - gy0) / (gy1 - gy0) * GLM_H);
+            if (mx >= 0 && mx < GLM_W && my >= 0 && my < GLM_H)
+                hits[my * GLM_W + mx]++;
+            const int nx[4] = { X - 1, X + 1, X, X }, ny[4] = { Y, Y, Y - 1, Y + 1 };
+            for (int q = 0; q < 4; q++) {
+                if (nx[q] < X0 || nx[q] >= X1 || ny[q] < Y0 || ny[q] >= Y1)
+                    continue;
+                int n = (ny[q] - Y0) * W + nx[q] - X0;
+                if (!seen[n] && !WALL(nx[q], ny[q]) && sp < (int)(sizeof stack / sizeof stack[0])) {
+                    seen[n] = 1;
+                    stack[sp++] = n;
+                }
+            }
+        }
+        #undef WALL
+        #undef OPAQ
+        /* laid over the page: its inside (and the texels by it) as it is, see-through but for its gloss, so the
+         * neighbours' frames under it do not show in the blue; elsewhere over what is there */
+        for (int Y = BY0; Y < BY1; Y++)
+            for (int X = BX0; X < BX1; X++) {
+                uint32_t c = s_plate_px[(size_t)Y * PX_TW + X], u = page[(size_t)Y * PX_TW + X];
+                int in = (c >> 24) == 255 || (X >= X0 && X < X1 && Y >= Y0 && Y < Y1 && seen[(Y - Y0) * W + X - X0]);
+                for (int dy = -2 * s_hd; dy <= 2 * s_hd && !in; dy++)
+                    for (int dx = -2 * s_hd; dx <= 2 * s_hd && !in; dx++) {
+                        int qx = X + dx, qy = Y + dy;
+                        in = qx >= X0 && qx < X1 && qy >= Y0 && qy < Y1 && seen[(qy - Y0) * W + qx - X0];
+                    }
+                if (s_hd > 1)
+                    s_plate_in[(size_t)Y * PX_TW + X] = (uint8_t)in;
+                if (in) {
+                    page[(size_t)Y * PX_TW + X] = c;
+                    continue;
+                }
+                float ta = (c >> 24) / 255.0f, ua = (u >> 24) / 255.0f, oa = ta + ua * (1 - ta);
+                uint32_t o = 0;
+                if (oa > 0)
+                    for (int sh = 0; sh < 24; sh += 8)
+                        o |= (uint32_t)lroundf((((c >> sh) & 255) * ta + ((u >> sh) & 255) * ua * (1 - ta)) / oa) << sh;
+                page[(size_t)Y * PX_TW + X] = (uint32_t)lroundf(oa * 255) << 24 | o;
+            }
+        for (int Y = Y0; Y < Y1; Y++)                  /* (each mask texel: how much of it the inside is) */
+            for (int X = X0; X < X1; X++) {
+                int mx = (int)((X / k - gx0) / (gx1 - gx0) * GLM_W), my = (int)((Y / k - gy0) / (gy1 - gy0) * GLM_H);
+                if (mx >= 0 && mx < GLM_W && my >= 0 && my < GLM_H)
+                    all[my * GLM_W + mx]++;
+            }
+        static uint8_t cov[GLM_W * GLM_H];
+        for (int i = 0; i < GLM_W * GLM_H; i++)
+            cov[i] = all[i] ? (uint8_t)(255 * hits[i] / all[i]) : 0;
+        /* grown by a mask texel all round, under the frame (it is drawn over the blue): the texels by the frame
+         * left out above, and the mask's coarser grid, left a thin line of the page between the blue and the frame */
+        for (int my = 0; my < GLM_H; my++)
+            for (int mx = 0; mx < GLM_W; mx++) {
+                uint8_t v = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int qx = mx + dx, qy = my + dy;
+                        if (qx >= 0 && qx < GLM_W && qy >= 0 && qy < GLM_H && cov[qy * GLM_W + qx] > v)
+                            v = cov[qy * GLM_W + qx];
+                    }
+                s_glow_mask[my * GLM_W + mx] = v;
+            }
+    }
+}
+
+/* The strip's left end faded in from x0 to x1 (page units): it runs on under the ornament there, as the game's */
+static void page_fade_left(uint32_t *px, float x0, float x1, float y0, float y1)
+{
+    const float k = (float)PX_TW / PAGE_W;
+    int X0 = (int)(x0 * k), X1 = (int)(x1 * k), Y0 = (int)(y0 * k), Y1 = (int)(y1 * k);
+    if (X0 < 0) X0 = 0;
+    if (Y0 < 0) Y0 = 0;
+    for (int Y = Y0; Y < Y1 && Y < PX_TH; Y++)
+        for (int X = X0; X < X1 && X < PX_TW; X++) {
+            float t = (float)(X - X0) / (X1 - X0);
+            uint32_t c = px[Y * PX_TW + X];
+            px[Y * PX_TW + X] = (uint32_t)lroundf((c >> 24) * t * t) << 24 | (c & 0xFFFFFF);
+        }
+}
+
+/* The strip from x0 to x1 (page units), its top at y: the plain part stretched, the end with the ornament */
+static void page_strip(uint32_t *px, float x0, float x1, float y, float bright)
+{
+    /* (its top 40 of 64 rows: the plate, then the shadow it casts under it, as the game draws it) */
+    const float e = MU(64), h = MU(40);
+    /* (meeting the end exactly: run into it, the see-through inside was laid twice there, a dark line) */
+    page_piece(px, 0x187, x0, y, x1 - e - x0, h, 0, 0, 1, 40 / 64.0f, bright, 0);
+    page_piece(px, 0x186, x1 - e, y, e, h, 0, 0, 1, 40 / 64.0f, bright, 0);
+}
+
+/* The arrow plate (0x1F1: the plate in its top 17 rows, 25 columns) at the game's size, centred on cx, its top at
+ * y (page units); up turned over */
+static void page_more(uint32_t *px, float cx, float y, int up)
+{
+    if (!s_plates_options && piece(0x1F1)) {
+        page_piece(px, 0x1F1, cx - MU(12.5f), y, MU(25), MU(17), 0, 0, 25 / 32.0f, 17 / 32.0f, 1.0f, up);
+        return;
+    }
+    for (int i = 0; i < 16; i++) {                     /* (not loaded: a silver triangle, as the scroll marks') */
+        float t = (i + 0.5f) / 16, hw = 9 * (up ? t : 1 - t);
+        page_fill(px, cx - hw, y + 3 + i * 0.6875f, 2 * hw, 0.6875f, 0xD8D8D8, 0.95f, 0.95f);
+    }
+}
+
+/* The arrow plates drawn, kept for the mouse (page units: up, down; 0 none) */
+static float s_more[2], s_more_x;
+static void page_more_at(uint32_t *px, float cx, float y, int up)
+{
+    page_more(px, cx, y, up);
+    s_more[!up] = y + MU(8.5f);
+    s_more_x = cx;
+}
+
+/* Letters as the game's lists have them: over a dark edge. maxw 0: as they are */
+static float s_sh_wide;                /* page_text_sh's letters this wide instead (0: the page's) */
+static void page_text_sh(uint32_t *px, uint8_t *m, const char *t, float x, float base, float size, uint32_t rgb,
+                         int align, float maxw)
+{
+    const float d = MU(1.2f);
+    if (maxw <= 0)
+        maxw = 4096;
+    s_text_wide = s_sh_wide > 0 ? s_sh_wide : s_plates_options ? 1.0f : 1.06f;
+    /* (the shadow from the letters' own mask, d to the nearest texel: the letters rasterized once, not twice) */
+    s_text_shadow = (int)lroundf(d * ((float)PX_TW / PAGE_W));
+    page_text_fit(px, m, t, x, base, size, rgb, align, maxw / s_text_wide);
+    s_text_shadow = 0;
+    s_text_wide = 1.0f;
+}
+
+/* Hurricane x2.1: the end of the piece of t from e that is not broken across lines: a word as upstream has it, or one
+ * wide character (Chinese, 3 bytes) with the marks after it that begin no line; an opening mark with what it opens. */
+static int wrap_is(const char *t, const char *const *set, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (!strncmp(t, set[i], 3))
+            return 1;
+    return 0;
+}
+
+static int wrap_next(const char *t, int e)
+{
+    static const char *const open[] = { "“", "（", "《" };
+    static const char *const close[] = { "，", "。", "、", "：", "；", "！", "？", "）", "”", "》" };
+    if (!((unsigned char)t[e] & 0x80)) {
+        while (t[e] && t[e] != ' ' && t[e] != '\n' && !((unsigned char)t[e] & 0x80))
+            e++;
+    } else {
+        int opened;
+        do {
+            opened = wrap_is(t + e, open, 3);
+            for (e++; ((unsigned char)t[e] & 0xC0) == 0x80; e++)
+                ;
+        } while (opened && t[e] && t[e] != ' ' && t[e] != '\n');
+    }
+    while (wrap_is(t + e, close, 10))
+        e += 3;
+    return e;
+}
+
+/* A description, as the game's: wrapped to w, from its first line's base at y, lines apart (page units); \n breaks */
+static int page_text_wrap(uint32_t *px, uint8_t *m, const char *t, float x, float y, float w, float size,
+                           float line, int lines)
+{
+    const float k = (float)PX_TW / PAGE_W;
+    char buf[256];
+    int n = 0;
+    while (*t && n < lines) {
+        int len = 0, fit = 0;
+        for (;;) {                                     /* the most words that fit */
+            int e = len;
+            while (t[e] == ' ')
+                e++;
+            if (t[e] && t[e] != '\n')
+                e = wrap_next(t, e);                   /* (Hurricane: a word, or a Chinese character) */
+            if (e >= (int)sizeof buf)
+                break;
+            memcpy(buf, t, (size_t)e);
+            buf[e] = 0;
+            if (fit && text_width(&s_font_body, buf, size * k, 1.0f) * (s_plates_options ? 1.0f : 1.06f) / k > w)
+                break;
+            len = e;
+            fit = 1;
+            if (!t[e] || t[e] == '\n')
+                break;
+        }
+        memcpy(buf, t, (size_t)len);
+        buf[len] = 0;
+        if (px)                                        /* (NULL: the lines counted only) */
+            page_text_sh(px, m, buf, x, y + n * line, size, 0xFFFFFF, 0, w);
+        n++;
+        t += len;
+        while (*t == ' ' || *t == '\n')
+            t++;
+    }
+    return n + (*t ? 1 : 0);                          /* (more than lines: one over) */
+}
+
+/* A description, low on the right as the game's: as large as fits between the list's top and the information line,
+ * its last line by the bottom */
+static void page_desc(uint32_t *px, uint8_t *m, const char *t)
+{
+    const float w = MX(DESC_X1) - MX(DESC_X), bottom = MY(DESC_BOTTOM), top = MY(L_Y0 + 12);
+    const char *zh = ngb_zh(t);                        /* Hurricane x2.1: the whole in Chinese, then wrapped */
+    if (zh)
+        t = zh;
+    float size = 10.5f;                                /* (one size for all, smaller only for one too long) */
+    int n;
+    for (;;) {
+        n = page_text_wrap(NULL, NULL, t, 0, 0, w, size, size * 1.45f, 64);
+        if (top + (n - 1) * size * 1.45f <= bottom || size <= 8.5f)
+            break;
+        size -= 0.5f;
+    }
+    float y = bottom - (n - 1) * size * 1.45f;
+    page_text_wrap(px, m, t, MX(DESC_X), y < top ? top : y, w, size, size * 1.45f, 64);
+}
+
+/* A value's bar, as the game's Options menu has for its volumes: a silver frame pointed at both ends, its inside
+ * dark, filled red as far as the value goes (frac 0-1), the value in blue on it. From x0 to x1 (page units), its
+ * middle at cy, h tall. */
+#define SLIDER_PIECE (FILE_PIECE | 34)   /* the Options menu's bar: 0x25D there, option.spr's 34th */
+static void page_slider(uint32_t *px, uint8_t *m, float x0, float x1, float cy, float h, float frac, const char *t,
+                        float size)
+{
+    if (piece(SLIDER_PIECE)) {                         /* the game's own: its frame, its inside red as far as the value */
+        const float bh = (x1 - x0) * 23 / 160, y0 = cy - bh / 2;   /* (its 160 x 23 texels, as drawn) */
+        const float u0 = 0.075f, u1 = 0.92f, v0 = 0.17f, v1 = 0.74f;
+        frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
+        page_piece(px, SLIDER_PIECE, x0, y0, x1 - x0, bh, 0, 0, 1, 1, 1.0f, 0);
+        if (frac > 0)                                  /* (the game's dark red, lighter along its top) */
+            for (int i = 0; i < 8; i++) {
+                float t = (i + 0.5f) / 8;
+                page_fill(px, x0 + (x1 - x0) * u0, y0 + bh * (v0 + (v1 - v0) * i / 8), (x1 - x0) * (u1 - u0) * frac,
+                          bh * (v1 - v0) / 8 + 0.05f, t < 0.3f ? 0x8C1414 : 0x640808, 0.95f, 0.95f);
+            }
+        page_text_sh(px, m, t, (x0 + x1) / 2, cy + size * 0.33f, size, 0x46A0FF, 1, 0);
+        return;
+    }
+    const float y0 = cy - h / 2, tip = h * 0.45f, step = h / 24;
+    for (int i = 0; i < 24; i++) {                     /* the frame, its ends pointed */
+        float v = (i + 0.5f) / 24, in = tip * fabsf(v - 0.5f) * 2;
+        page_fill(px, x0 + in, y0 + i * step, x1 - x0 - 2 * in, step + 0.05f, 0xC8C8CC, 0.95f, 0.95f);
+    }
+    const float e = h * 0.14f, ix0 = x0 + tip, ix1 = x1 - tip;
+    page_fill(px, ix0 - e, y0 + e, ix1 - ix0 + 2 * e, h - 2 * e, 0x0A0A0C, 1.0f, 1.0f);
+    if (frac > 0)
+        page_fill(px, ix0, y0 + 2 * e, (ix1 - ix0) * (frac > 1 ? 1 : frac), h - 4 * e, 0x8C0A0A, 0.95f, 0.75f);
+    page_text_sh(px, m, t, (x0 + x1) / 2, cy + size * 0.33f, size, 0x46A0FF, 1, 0);
+}
+
+/* Controls' list, where it is drawn: over the Options menu as it was (page units), or on the pause menu's page */
+typedef struct {
+    float y0, row_h, name_x, name_w, cx[3], w[3], x1, bind_x1, val_x, text, small, head_y, help_x, help_y, help_w;
+    int help_align;
+    float arrow_x, more_up_y, more_down_y;
+} CtlGeo;
+static const CtlGeo s_geo_ov = {
+    CTL_Y0, ROW_H, CTL_NAME_X + 6, 186, { 252, 343, 420 }, { 88, 88, 56 }, 446, 200, 428, 18, 15, CTL_Y0 - 8,
+    223, CTL_Y0 + CTL_SHOWN * ROW_H + 16, 416, 1, 14, CTL_Y0 - 18, CTL_Y0 + CTL_SHOWN * ROW_H + 1,
+};
+static const CtlGeo s_geo_pz = {
+    MY(L_Y0), MU(L_PITCH), MX(L_TEXT_X), MU(250), { MX(448), MX(532), MX(604) }, { MU(80), MU(80), MU(52) },
+    MX(650), MX(650), MX(622), L_TEXT, 10.5f, MY(168), MX((L_X0 + 650) / 2), MY(L_Y0 + CTL_SHOWN * L_PITCH + 36), MU(560), 1,
+    MX((L_X0 + 650) / 2), MY(L_Y0 - 19), MY(L_Y0 + CTL_SHOWN * L_PITCH + 4),
+};
+
 static void draw_controls(uint32_t *px, uint8_t *m, int focused, int row)
 {
-    page_text(px, m, "Keyboard / Mouse", (s_ctl_cx[0] + s_ctl_cx[1]) / 2, CTL_Y0 - 8, 14, 0x8C8C96, 1);
-    page_text(px, m, "Controller", s_ctl_cx[2], CTL_Y0 - 8, 14, 0x8C8C96, 1);
-    page_fill(px, 4, CTL_Y0 - 3, 440, 1, 0xB4B9D2, 0.35f, 0.0f);
+    const CtlGeo *g = s_plates_options ? &s_geo_ov : &s_geo_pz;
+    const int plates = piece_ok(0);
+    const float vx = plates ? g->val_x : 441;          /* the values' right */
+    /* (grey until a row has the cursor: on the pause menu's strip, the list is not yet the one chosen) */
+    const uint32_t dim = focused && (s_plates_options || row >= 0) ? 0xE6E6EB : 0xA0A0A8;
+    if (!s_plates_options)                             /* (no headings: the keys and buttons say what they are) */
+        s_glow_on = 0;
+    if (s_plates_options)
+        page_fill(px, 4, CTL_Y0 - 3, 440, 1, 0xB4B9D2, 0.35f, 0.0f);
     int capturing = ngb_bind_capturing();
+    const int chosen = focused && row >= s_ctl_top && row < s_ctl_top + CTL_SHOWN ? row - s_ctl_top : -1;
+    if (plates)                                        /* the plates first, the chosen one last: larger than a row, it */
+        for (int pass = 0; pass < 2; pass++)           /* was under its neighbours' (their frames across it) */
+            for (int i = 0; i < CTL_SHOWN && s_ctl_top + i < CTL_ROWS; i++) {
+                int r = s_ctl_top + i, sel = focused && r == row;
+                if (sel != pass)
+                    continue;
+                float y = g->y0 + i * g->row_h + row_dy(i, chosen), x0 = s_plates_options ? 0 : MX(L_X0);
+                float x1 = CTL_IS_BIND(r) ? g->bind_x1 : g->x1;
+                page_plate(px, sel && !s_plates_options ? SEL_X0(x0) : x0, x1, s_plates_options ? y + 2 : y,
+                           sel ? 1.25f : 1.0f);
+            }
     for (int i = 0; i < CTL_SHOWN && s_ctl_top + i < CTL_ROWS; i++) {
         int r = s_ctl_top + i, sel = focused && r == row;
-        float y = CTL_Y0 + i * ROW_H;
-        if (sel)
+        float y = g->y0 + i * g->row_h + (plates ? row_dy(i, chosen) : 0);
+        float base = y + (plates && !s_plates_options ? MU(L_BASE) : g->row_h * 0.66f);
+        float x0 = s_plates_options ? 0 : MX(L_X0), x1 = CTL_IS_BIND(r) ? g->bind_x1 : g->x1;
+        (void)x0;
+        (void)x1;
+        if (!plates && sel) {
             page_fill(px, 0, y + 2, 10, ROW_H - 4, 0xE6E4FF, 0.95f, 0.85f);
+            page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
+        }
+        const char *name = NULL;
+        char v[48];
+        v[0] = 0;
         if (CTL_TOGGLE(r)) {                           /* the camera's On/Off rows */
-            if (sel)
-                page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-            page_text_fit(px, m, s_ctl_toggle_name[r - CTL_INVX], CTL_NAME_X + 6, y + 19, 18,
-                          sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0, 260);
-            page_text(px, m, ctl_toggle_get(r) ? "On" : "Off", s_ctl_cx[2], y + 18, 15,
-                      sel ? 0xFFFFFF : 0xC8C8D0, 1);
+            name = s_ctl_toggle_name[CTL_TOGGLE_K(r)];
+            snprintf(v, sizeof v, "%s", ctl_toggle_get(r) ? "On" : "Off");
+        } else if (r == CTL_MOUSE) {
+            name = "Camera Sensitivity";
+            snprintf(v, sizeof v, "%d%%", ngb_bind_mouse_sensitivity());
+        } else if (r == CTL_PROMPTS) {
+            name = "Button Prompts";
+            snprintf(v, sizeof v, "%s", ngb_bind_prompts_name(ngb_bind_prompts()));
+        } else if (r == CTL_RES) {
+            name = "Button Resolution";
+            snprintf(v, sizeof v, "%s", ngb_bind_prompt_high() ? "High" : "Original");
+        } else if (r == CTL_DEF) {
+            name = "Default Controls";
+        }
+        if (name) {
+            const float nx = g->name_x + (sel ? SEL_DX : 0);
+            float nw = 260;
+            if (sel && v[0] && r != CTL_MOUSE) {       /* (made smaller before it runs into the value's "<") */
+                const float k = (float)PX_TW / PAGE_W, gap = s_plates_options ? 8 : MU(10);
+                const float vw = text_width(&s_font_body, v, g->small * k, 1.0f) * 1.06f / k;
+                const float aw = text_width(&s_font_body, "<>", g->small * k, 1.0f) * 1.06f / k;
+                nw = vx - vw - aw - 3 * gap - (s_plates_options ? 14 : MU(14)) - nx;
+            }
+            page_text_sh(px, m, name, nx, base + (sel ? SEL_DROP(g->text) : 0), sel ? g->text * SEL_TEXT : g->text,
+                         sel ? (s_plates_options ? 0xF5EB5A : 0xFFFFFF) : dim, 0, nw > 40 ? nw : 40);
+            if (r == CTL_MOUSE) {                      /* a bar, as the game's volumes: its ends' values beside it */
+                const float end = s_plates_options ? 34 : MU(36), bw = s_plates_options ? 96 : MU(112);
+                const float bx1 = vx - end, bx0 = bx1 - bw, cy = base - g->small * 0.35f;
+                page_slider(px, m, bx0, bx1, cy, g->row_h * 0.5f, (ngb_bind_mouse_sensitivity() - 25) / 275.0f, v,
+                            g->small * 0.95f);
+
+            } else if (v[0] && !sel) {
+                page_text_sh(px, m, v, vx, base, g->small, 0xC8C8D0, 2, s_plates_options ? 0 : MU(150));
+            } else if (v[0]) {                         /* (Left / Right change it: arrows clear of the value) */
+                const float k = (float)PX_TW / PAGE_W, gap = s_plates_options ? 8 : MU(10);
+                const float vw = text_width(&s_font_body, v, g->small * k, 1.0f) * 1.06f / k;
+                const float aw = text_width(&s_font_body, ">", g->small * k, 1.0f) * 1.06f / k;
+                const float vc = vx - aw - gap - vw / 2;   /* the value's middle: its right arrow at vx */
+                page_text_sh(px, m, v, vc, base, g->small, 0xFFFFFF, 1, s_plates_options ? 0 : MU(150));
+                page_text_sh(px, m, "<", vc - vw / 2 - gap, base, g->small, 0xFFFFFF, 2, 0);
+                page_text_sh(px, m, ">", vx, base, g->small, 0xFFFFFF, 2, 0);
+            }
             continue;
         }
-        if (r == CTL_MOUSE) {
-            if (sel)
-                page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-            page_text_fit(px, m, "Camera Sensitivity", CTL_NAME_X + 6, y + 19, 18,
-                          sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0, 260);
-            char pct[16];
-            snprintf(pct, sizeof pct, "%s%d%%%s", sel ? "< " : "", ngb_bind_mouse_sensitivity(), sel ? " >" : "");
-            page_text(px, m, pct, s_ctl_cx[2], y + 18, 15, sel ? 0xFFFFFF : 0xC8C8D0, 1);
-            continue;
-        }
-        if (r == CTL_PROMPTS) {
-            if (sel)
-                page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-            page_text_fit(px, m, "Button Prompts", CTL_NAME_X + 6, y + 19, 18,
-                          sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0, 260);
-            char v[48];   /* Hurricane: the name's Chinese before the arrows go round it ("< Auto >" is not in the table) */
-            const char *pn = ngb_bind_prompts_name(ngb_bind_prompts()), *pz = ngb_zh(pn);
-            snprintf(v, sizeof v, "%s%s%s", sel ? "< " : "", pz ? pz : pn, sel ? " >" : "");
-            page_text(px, m, v, s_ctl_cx[2], y + 18, 15, sel ? 0xFFFFFF : 0xC8C8D0, 1);
-            continue;
-        }
-        if (ctl_swap_which(r) >= 0) {                  /* the shoulders and the face buttons swapped */
-            static const char *const name[4] = { "Swap LB and LT", "Swap RB and RT", "Swap A and B", "Swap X and Y" };
-            if (sel)
-                page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-            page_text_fit(px, m, name[ctl_swap_which(r)], CTL_NAME_X + 6, y + 19,
-                          18, sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0, 260);
-            page_text(px, m, ngb_bind_swap_get(ctl_swap_which(r)) ? "On" : "Off", s_ctl_cx[2], y + 18, 15,
-                      sel ? 0xFFFFFF : 0xC8C8D0, 1);
-            continue;
-        }
-        if (r == CTL_DEF) {                            /* Default Controls */
-            if (sel)
-                page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-            page_text(px, m, "Default Controls", CTL_NAME_X + 6, y + 19, 19,
-                      sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0);
-            continue;
-        }
-        page_text_fit(px, m, ngb_bind_name(r), CTL_NAME_X + 6, y + 19, 18,
-                      sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0, 186);
+        r -= CTL_BIND0;                                /* an action's row: from here r is the action */
+        page_text_sh(px, m, ngb_bind_name(r), g->name_x + (sel ? SEL_DX : 0), base + (sel ? SEL_DROP(g->text) : 0), sel ? g->text * SEL_TEXT : g->text,
+                     sel ? (s_plates_options ? 0xF5EB5A : 0xFFFFFF) : dim, 0, plates && s_plates_options ? 150 : g->name_w);
         for (int c = 0; c < 3; c++) {
-            char name[64];
+            char nm[64];
             int fixed = c == 2 && ngb_bind_pad_fixed(r), on = sel && c == s_ctl_col;
             const char *combo = c == 2 && !ngb_bind_get(r, 2) ? ngb_bind_pad_combo(r) : NULL;   /* the game's own two buttons */
-            float cx = s_ctl_cx[c], w = s_ctl_w[c];
-            page_fill(px, cx - w / 2, y + 3, w, ROW_H - 6, on ? 0x6E64DC : 0x14141C, on ? 0.9f : 0.55f,
-                      on ? 0.9f : 0.55f);
-            const float k = (float)PAGE_TW / PAGE_W, iy0 = (y + 5) * k, iy1 = (y + ROW_H - 5) * k;
+            float cx = g->cx[c], w = g->w[c], cy0 = y + g->row_h * 0.12f, ch = g->row_h * 0.76f;
+            if (plates && !s_plates_options) {         /* (inside the smaller plate: its middle MU(16) down) */
+                cy0 = y + MU(16 - 9.5f);
+                ch = MU(19);
+            }
+            if (plates && !s_plates_options) {         /* (no boxes: the chosen one's the pulsing blue, as a row's) */
+                if (on)
+                    glow_cell(cx - w / 2, cy0, cx + w / 2, cy0 + ch);
+            } else if (plates)                         /* (the chosen one in the game's lit plate's colour) */
+                page_fill(px, cx - w / 2, cy0, w, ch, on ? 0x8A7A52 : 0x14141C, on ? 0.9f : 0.7f, on ? 0.9f : 0.7f);
+            else
+                page_fill(px, cx - w / 2, cy0, w, ch, on ? 0x6E64DC : 0x14141C, on ? 0.9f : 0.55f, on ? 0.9f : 0.55f);
+            const float k = (float)PX_TW / PAGE_W, iy0 = (cy0 + g->row_h * 0.07f) * k, iy1 = (cy0 + ch - g->row_h * 0.07f) * k;
+            const float iw = (iy1 - iy0) / k * 0.5f;   /* a picture's half width, as tall as the cell's inside */
             int in = ngb_bind_get(r, c), set = ngb_pad_set_pad();
             float at[4];
             if (on && capturing)
-                snprintf(name, sizeof name, c == 2 ? (ngb_bind_pad_pair(r) ? "Press 1 or 2" : "Press a button") : "Press a key");
+                snprintf(nm, sizeof nm, c == 2 ? (ngb_bind_pad_pair(r) ? "Press 1 or 2" : "Press a button") : "Press a key");
             else if (fixed || (c == 2 && (in & BIND_PAD))) {   /* the controller's buttons as pictures, its set's */
                 int second = fixed ? -1 : BIND_PAD_SECOND(in);
                 int first = fixed ? (r >= A_CAM_UP ? P_COUNT + 1 : P_COUNT) : (in & 0xFF);
                 if (second >= 0) {                     /* two together */
-                    picture_icon(px, PAGE_TW, PAGE_TH, (cx - 25) * k, iy0, (cx - 6) * k, iy1,
+                    picture_icon(px, PX_TW, PX_TH, (cx - 2 * iw - 2) * k, iy0, (cx - 2) * k, iy1,
                                  ngb_pad_picture_p(set, first), at);
-                    picture_icon(px, PAGE_TW, PAGE_TH, (cx + 6) * k, iy0, (cx + 25) * k, iy1,
+                    picture_icon(px, PX_TW, PX_TH, (cx + 2) * k, iy0, (cx + 2 * iw + 2) * k, iy1,
                                  ngb_pad_picture_p(set, second), at);
-                    page_text_fit(px, m, "+", cx, y + 18, 15, 0xC8C8D0, 1, w - 6);
                 } else {
-                    picture_icon(px, PAGE_TW, PAGE_TH, (cx - 12) * k, iy0, (cx + 12) * k, iy1,
+                    picture_icon(px, PX_TW, PX_TH, (cx - iw) * k, iy0, (cx + iw) * k, iy1,
                                  ngb_pad_picture_p(set, first), at);
                 }
                 continue;
             } else if (c < 2 && in) {                  /* a key or mouse button: its keycap, as play's prompts */
-                key_icon(px, PAGE_TW, PAGE_TH, (cx - w / 2 + 4) * k, iy0, (cx + w / 2 - 4) * k, iy1, in);
+                key_icon(px, PX_TW, PX_TH, (cx - w / 2 + 3) * k, iy0, (cx + w / 2 - 3) * k, iy1, in);
                 continue;
             } else if (combo) {                        /* the game's own two buttons, dimmer (none bound here) */
                 int wr = ngb_bind_pad_combo_slot(r) == 8;   /* Wind Run's X + A, else Ninpo's Y + B */
-                picture_icon(px, PAGE_TW, PAGE_TH, (cx - 25) * k, iy0, (cx - 6) * k, iy1,
+                picture_icon(px, PX_TW, PX_TH, (cx - 2 * iw - 2) * k, iy0, (cx - 2) * k, iy1,
                              ngb_pad_picture_p(set, wr ? P_X : P_Y), at);
-                picture_icon(px, PAGE_TW, PAGE_TH, (cx + 6) * k, iy0, (cx + 25) * k, iy1,
+                picture_icon(px, PX_TW, PX_TH, (cx + 2) * k, iy0, (cx + 2 * iw + 2) * k, iy1,
                              ngb_pad_picture_p(set, wr ? P_A : P_B), at);
-                page_text_fit(px, m, "+", cx, y + 18, 15, 0x6E6E78, 1, w - 6);
                 continue;
             } else
-                ngb_bind_input_name(ngb_bind_get(r, c), name, sizeof name);
-            page_text_fit(px, m, name, cx, y + 18, 15,
+                ngb_bind_input_name(ngb_bind_get(r, c), nm, sizeof nm);
+            page_text_fit(px, m, nm, cx, base, g->small,
                           on && capturing ? 0xF5EB5A : on ? 0xFFFFFF : fixed || combo ? 0x6E6E78 : 0xC8C8D0, 1, w - 6);
         }
     }
-    /* how far down the list is: a thin bar at the right */
-    float bar_h = CTL_SHOWN * ROW_H, th = bar_h * CTL_SHOWN / CTL_ROWS, ty = bar_h * s_ctl_top / CTL_ROWS;
-    page_fill(px, 446, CTL_Y0 + 2, 2, bar_h - 4, 0x50505A, 0.6f, 0.6f);
-    page_fill(px, 446, CTL_Y0 + 2 + ty, 2, th - 4, 0xC8C4FF, 0.9f, 0.9f);
+    if (plates) {                                      /* the game's arrow plates: more above, more below */
+        if (!s_plates_options)
+            s_more[0] = s_more[1] = 0;
+        const int list = s_plates_options || (focused && row >= 0);   /* (the pause menu's: once a row is chosen) */
+        if (s_ctl_top > 0 && list)
+            (s_plates_options ? page_more : page_more_at)(px, g->arrow_x, g->more_up_y, 1);
+        if (s_ctl_top + CTL_SHOWN < CTL_ROWS && list)
+            (s_plates_options ? page_more : page_more_at)(px, g->arrow_x, g->more_down_y, 0);
+    } else {
+        float bar_h = CTL_SHOWN * ROW_H, th = bar_h * CTL_SHOWN / CTL_ROWS, ty = bar_h * s_ctl_top / CTL_ROWS;
+        page_fill(px, 446, CTL_Y0 + 2, 2, bar_h - 4, 0x50505A, 0.6f, 0.6f);
+        page_fill(px, 446, CTL_Y0 + 2 + ty, 2, th - 4, 0xC8C4FF, 0.9f, 0.9f);
+    }
     const char *help = NULL;
     if (focused && row >= 0 && capturing)
         help = s_ctl_col != 2 ? "Press a key or mouse button (Esc cancels)."
-             : ngb_bind_pad_pair(row) ? "Press a button, or two together for a pair (wait to cancel)."
+             : ngb_bind_pad_pair(row - CTL_BIND0) ? "Press a button, or two together for a pair (wait to cancel)."
              : "Press the controller's button (wait to cancel).";
     else if (focused && row == CTL_DEF)
         help = "Every action as it was.";
     else if (focused && CTL_TOGGLE(row))
-        help = s_ctl_toggle_help[row - CTL_INVX];
+        help = s_ctl_toggle_help[CTL_TOGGLE_K(row)];
     else if (focused && row == CTL_MOUSE)
         help = "How fast the right stick and the mouse turn the camera (play only).";
     else if (focused && row == CTL_PROMPTS)
         help = "The buttons the prompts show. Auto: whichever controller or keyboard is in use.";
-    else if (focused && ctl_swap_which(row) >= 0) {
-        static const char *const swap_help[4] = {
-            "The controller's LB acts as LT and its LT as LB -- the bumpers where the game expects triggers.",
-            "The controller's RB acts as RT and its RT as RB -- the bumpers where the game expects triggers.",
-            "The controller's A acts as B and its B as A.",
-            "The controller's X acts as Y and its Y as X.",
-        };
-        help = swap_help[ctl_swap_which(row)];
-    }
+    else if (focused && row == CTL_RES)
+        help = "Original: as sharp as the game's own buttons. High: drawn sharper, the Xbox buttons too.";
     else if (focused && row >= 0)
-        help = s_ctl_col == 2 && ngb_bind_pad_fixed(row) ? ngb_bind_help(row)
+        help = s_ctl_col == 2 && ngb_bind_pad_fixed(row - CTL_BIND0) ? ngb_bind_help(row - CTL_BIND0)
              : ngb_pad_prompts_ps() ? "Cross: change   Square / Delete: clear   (play only; the menus keep theirs)"
              : ngb_pad_prompts_nintendo() && ngb_bind_nintendo_position()
              ? "B: change   Y / Delete: clear   (play only; the menus keep theirs)"
              : "A: change   X / Delete: clear   (play only; the menus keep theirs)";
     if (focused && help)
-        page_text_fit(px, m, help, 445, CTL_Y0 + CTL_SHOWN * ROW_H + 16, 14, 0xFFFFFF, 2, 440);
+        page_text_sh(px, m, help, g->help_x, g->help_y, s_plates_options ? 14 : 11.5f, 0xFFFFFF, g->help_align, g->help_w);
 }
 
+/* A value's bar on a settings row, centred on vc (page units), its line's base at base: lo and hi beside it */
+static void page_vol_bar(uint32_t *px, uint8_t *m, float vc, float base, int v, int lo, int hi)
+{
+    char t[8];
+    snprintf(t, sizeof t, "%d", v);
+    const float w = MU(104), cy = base - L_TEXT * 0.3f;
+    page_slider(px, m, vc - w / 2, vc + w / 2, cy, MU(16), (float)(v - lo) / (hi - lo), t, L_TEXT * 0.72f);
+}
+
+/* The page under the Settings tab: the categories' strip, then the chosen one's rows (SET_SHOWN of them, scrolled),
+ * the chosen row's description low on the right */
 static void draw_page(int focused, int cat, int row)
 {
-    static uint32_t px[PAGE_TW * PAGE_TH];
-    static uint8_t m[PAGE_TW * PAGE_TH];
-    const float k = (float)PAGE_TW / PAGE_W;
-    memset(px, 0, sizeof px);
+    static uint32_t px[PX_MAX_W * PX_MAX_H];
+    static uint8_t m[PX_MAX_W * PX_MAX_H];
+    const float k = (float)PX_TW / PAGE_W;
+    memset(px, 0, sizeof *px * PX_TW * PX_TH);
+    memset(m, 0, (size_t)PX_TW * PX_TH);   /* (page_text clears only each line's box) */
 
-    /* The strip, as the game's tabs have theirs: a dark bar fading out to
-     * the right, the chosen word light violet, the others grey. */
-    page_fill(px, 4, STRIP_Y, 442, STRIP_H, 0x14141C, 0.8f, 0.8f);   /* one colour behind all the words */
-    page_fill(px, 4, STRIP_Y + STRIP_H - 1.5f, 442, 1.5f, 0xB4B9D2, 0.6f, 0.6f);
-    /* The words at 17, or smaller until they fit with a fair gap between them (six do not at 17). */
-    float x = STRIP_X0, words = 0, gap = STRIP_GAP, fs = 17;
+    const int plates = piece_ok(0) && piece(0x187) && piece(0x186);
+    s_glow_on = 0;
+    s_more[0] = s_more[1] = 0;
+    /* The strip as drawn last, kept: drawn again only when what it shows changes (the category, the cursor on the
+     * page or not, the categories shown), not at each move along the rows */
+    #define SC_ROWS 80                                 /* (its texel rows: above the rows' plates) */
+    static struct {
+        int valid, key[8];
+        uint32_t px[PX_MAX_W * SC_ROWS * HD_MAX];
+        float cat_x[CATS][2], head[2], head_cx, head_tw;
+        int head_on, head_w, head_h;
+    } sc;
+    int sc_key[8] = { cat, focused, s_plates_options, plates, plate_kind(), s_game_font,
+                      s_hd << 20 | pgraph_vk_texpack_enabled() << 24, (int)(s_cap_h * 1000) };
+    for (int c = 0; c < CATS; c++)
+        sc_key[6] |= cat_shown(c) << c;
+    sc_key[6] |= (focused && gh_ready()) << 16;
+    if (sc.valid && !memcmp(sc.key, sc_key, sizeof sc_key)) {
+        memcpy(px, sc.px, sizeof *px * PX_TW * SC_ROWS * s_hd);
+        memcpy(s_cat_x, sc.cat_x, sizeof s_cat_x);
+        s_head[0] = sc.head[0];
+        s_head[1] = sc.head[1];
+        s_head_cx = sc.head_cx;
+        s_head_tw = sc.head_tw;
+        s_head_on = sc.head_on;
+        s_head_w = sc.head_w;
+        s_head_h = sc.head_h;
+        goto strip_done;
+    }
+    /* The words at the size of the game's (the Weapon page's), or smaller until they fit with a fair gap */
+    const float x0 = MX(86 + 16), room = MX(STRIP_X1M - 60) - x0;
+    /* (as the game's sub-pages' names, measured on its Info page: its menu font a texel to a menu unit tall and
+     *  0.7 of one wide, the names 19.6 of the menu's units apart; smaller only if they would not fit) */
+    #define STRIP_SX 0.7f
+    float x = x0, words = 0, gap = MU(19.6f);
+    float fs = s_game_font && s_cap_h > 0 ? s_cap_h / (0.66f * PG_S) : 13.5f;
+    int shown = 0;
     for (;;) {
         words = 0;
+        shown = 0;
         for (int c = 0; c < CATS; c++)
-            words += text_width(&s_font_body, cat_name(c), fs * k, 1.0f) / k;
-        gap = (440 - 2 * STRIP_X0 - words) / (CATS - 1);
-        if (gap >= 16 || fs <= 13)
+            if (cat_shown(c)) {
+                words += text_width(&s_font_body, cat_name(c), fs * k, STRIP_SX) / k;
+                shown++;
+            }
+        if (words + gap * (shown - 1) <= room || fs <= 10)
             break;
-        fs -= 1;
+        fs -= 0.5f;
     }
-    if (gap > STRIP_GAP)
-        gap = STRIP_GAP;
+    /* The strip as long as its words, as the game's: its frame 24.7 of the menu's units past the last name's last
+     * letter (its Info page's after Kunai Scrolls), the frame 40 before the strip's end. (The letter's ink, not its
+     * cell: the cells run on past it.) */
+    float ink = 0;
+    {
+        static uint8_t im[1024 * 96];   /* (at High too: a name is some 500 texels) */
+        int last = -1;
+        for (int c = 0; c < CATS; c++)
+            if (cat_shown(c))
+                last = c;
+        memset(im, 0, sizeof im);
+        if (last >= 0)
+            draw_text(im, 1024, 96, &s_font_body, s_cat_name[last], fs * k, STRIP_SX, 2, 72);
+        for (int X = 1023; X >= 0 && !ink; X--)
+            for (int Y = 0; Y < 96; Y++)
+                if (im[Y * 1024 + X] > 64) {
+                    ink = (X + 1 - 2) / k;
+                    break;
+                }
+        if (last >= 0 && !ink)
+            ink = text_width(&s_font_body, s_cat_name[last], fs * k, STRIP_SX) / k;
+        if (last >= 0)
+            ink -= text_width(&s_font_body, s_cat_name[last], fs * k, STRIP_SX) / k;   /* (from the cells' end) */
+    }
+    const float sx1 = fminf(MX(STRIP_X1M), x0 + words + gap * (shown - 1) + ink + MU(24.7f + 40));
+    if (plates) {
+        /* (dimmed while the page has not the cursor, as the game's: 0.67 of its brightness, measured on its Info
+         *  page's ornament) */
+        page_strip(px, MX(STRIP_X0M), sx1, MY(STRIP_YM), s_plates_options || focused ? 1.0f : 0.67f);
+        page_fade_left(px, MX(STRIP_X0M), MX(STRIP_X0M + 56), MY(STRIP_YM), MY(STRIP_YM + 41));
+    }
+    else
+        page_fill(px, MX(STRIP_X0M), MY(STRIP_YM + 4), sx1 - MX(STRIP_X0M), MU(24), 0x14141C, 0.8f, 0.8f);
+    const int strip_h = AN_STRIP_Y1 - AN_STRIP_Y0;
+    if (strip_h > 0 && strip_h <= AN_STRIP_MAX_H)
+        memcpy(s_strip_bare, px + (size_t)AN_STRIP_Y0 * s_hd * PX_TW, sizeof *px * PX_TW * (size_t)strip_h * s_hd);
+    s_strip_bare_gen++;
+    /* (the baseline: the game's letters' cells from 125.5 down, their capitals' foot that far in) */
+    const float sbase = s_game_font && s_cap_h > 0 ? MY(125.5f + (s_cap_top + s_cap_h) * fs * 0.66f * PG_S / s_cap_h)
+                                                   : MY(STRIP_YM + 22);
+    s_head_on = 0;
     for (int c = 0; c < CATS; c++) {
-        float w = text_width(&s_font_body, cat_name(c), fs * k, 1.0f) / k;
-        int on = c == (cat == CAT_UNL ? CAT_CHEAT : cat), sel = focused && row < 0 && on;
-        if (sel)
-            page_fill(px, x - 6, STRIP_Y + 3, w + 12, STRIP_H - 6, 0x6E64DC, 0.75f, 0.75f);
-        page_text(px, m, cat_name(c), x, STRIP_Y + 19, fs,
-                  sel ? 0xFFFFFF : on ? 0xC8C4FF : 0x8C8C96, 0);
-        s_cat_x[c][0] = x - 6;
-        s_cat_x[c][1] = x + w + 6;
+        if (!cat_shown(c)) {
+            s_cat_x[c][0] = s_cat_x[c][1] = -1;     /* (no place for the mouse either) */
+            continue;
+        }
+        float w = text_width(&s_font_body, cat_name(c), fs * k, STRIP_SX) / k;
+        const int on = c == cat;
+        if (on && focused && gh_ready()) {             /* glowing, its own sprites (s_head) */
+            /* (measured on the game's Weapon page: the haze about 20 of the menu's units past the letters, the
+             *  strip's height; the letters squeezed as the others) */
+            const float k1 = (float)PAGE_TW / PAGE_W;   /* (whole texels of the page's: as placed at Original) */
+            const int pad = (int)(MU(22) * k1) * s_hd, bh = (int)(MU(32) * k1) * s_hd, ascent = (int)(MU(21) * k1) * s_hd;
+            const float tw = text_width(&s_font_body, cat_name(c), fs * k, STRIP_SX);
+            const int gw = GH_TW * s_hd, bw = (int)tw + 2 * pad < gw ? (int)tw + 2 * pad : gw;
+            static uint8_t gm[GH_TW * HD_MAX * 128 * HD_MAX];
+            memset(gm, 0, sizeof gm);
+            draw_text(gm, gw, 128 * s_hd, &s_font_body, cat_name(c), fs * k, STRIP_SX, (float)pad, (float)ascent);
+            memset(s_gh_px, 0, sizeof s_gh_px);
+            for (int y = 0; y < bh; y++)
+                for (int X = 0; X < bw; X++) {
+                    const int i = y * gw + X, e = s_hd;
+                    const float core = gm[i] / 255.0f;
+                    if (core > 0) {                    /* (the letters, over a thin dark edge as the page's) */
+                        const uint32_t col = 0xFFFFFF;
+                        s_gh_px[(128 * e + y) * gw + X] = (uint32_t)lroundf(core * 255) << 24 | col;
+                    } else if (y >= e && X >= e && gm[i - e * gw - e]) {
+                        s_gh_px[(128 * e + y) * gw + X] = (uint32_t)lroundf(gm[i - e * gw - e] * 0.6f) << 24;
+                    }
+                }
+            s_head[0] = x - pad / k;
+            s_head_cx = x + tw / k / 2;
+            s_head_tw = tw / k;
+            s_head[1] = sbase - ascent / k;
+            s_head_w = bw / s_hd;                      /* (its place and size: the page's texels) */
+            s_head_h = bh / s_hd;
+            s_head_on = 1;
+            gh_upload();
+        } else {
+            /* (the game's greys, measured: lighter while its list has the cursor, the chosen one white then; on its
+             *  tab, the one it has a little lighter than the rest) */
+            s_sh_wide = STRIP_SX;
+            page_text_sh(px, m, cat_name(c), x, sbase, fs,
+                         focused ? (on ? 0xFFFFFF : 0x7F7F7F) : on ? 0x7A7A7A : 0x4C4C4C, 0, 0);
+            s_sh_wide = 0;
+        }
+        s_cat_x[c][0] = x - gap / 2;
+        s_cat_x[c][1] = x + w + gap / 2;
         x += w + gap;
     }
 
+    memcpy(sc.px, px, sizeof *px * PX_TW * SC_ROWS * s_hd);
+    memcpy(sc.key, sc_key, sizeof sc_key);
+    memcpy(sc.cat_x, s_cat_x, sizeof s_cat_x);
+    sc.head[0] = s_head[0];
+    sc.head[1] = s_head[1];
+    sc.head_cx = s_head_cx;
+    sc.head_tw = s_head_tw;
+    sc.head_on = s_head_on;
+    sc.head_w = s_head_w;
+    sc.head_h = s_head_h;
+    sc.valid = 1;
+strip_done:
+    s_anim_src.px = px;
+    s_anim_src.strip = 1;
     if (cat == CAT_CTL) {
         draw_controls(px, m, focused, row);
-        upload(&s_tex[2], px);
+        s_anim_src.rows = CTL_SHOWN;
+        s_anim_src.chosen = focused && row >= s_ctl_top && row < s_ctl_top + CTL_SHOWN ? row - s_ctl_top : -1;
+        s_anim_src.x1 = PAGE_W;
+        page_upload(px);
         return;
     }
-    int n = cat_count(cat);
-    for (int i = 0; i < n; i++) {
+    s_anim_src.rows = SET_SHOWN;
+    s_anim_src.x1 = MX(DESC_X - 2);
+    int n = cat_count(cat), top = set_top(cat, n, focused ? row : -1);
+    const int chosen = focused && row >= top && row < top + SET_SHOWN ? row : -1;
+    s_anim_src.chosen = chosen >= 0 ? chosen - top : -1;
+    if (plates)                                        /* the plates first, the chosen one last (as Controls') */
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = top; i < n && i < top + SET_SHOWN; i++) {
+                int sel = focused && i == row;
+                if (sel == pass)
+                    page_plate(px, sel ? SEL_X0(MX(L_X0)) : MX(L_X0),
+                               sel ? fminf(SEL_X1(MX(L_X0), MX(SET_X1M)), MX(SET_X1M + 24)) : MX(SET_X1M),
+                               MY(L_Y0) + (i - top) * MU(L_PITCH) + row_dy(i, chosen), sel ? 1.25f : 1.0f);
+            }
+    for (int i = top; i < n && i < top + SET_SHOWN; i++) {
         int set = s_cat_rows[cat][i];
-        float y = ROW_Y0 + i * SET_ROW_H;
+        float y = MY(L_Y0) + (i - top) * MU(L_PITCH), base = y + (plates ? MU(L_BASE) + row_dy(i, chosen) : MU(L_PITCH) * 0.66f);
         int sel = focused && i == row;
         char val[48];
-        if (sel) {
-            page_fill(px, 0, y + 2, 10, SET_ROW_H - 4, 0xE6E4FF, 0.95f, 0.85f);
-            page_fill(px, 10, y + 2, 440, SET_ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-        }
+        if (!plates && sel)
+            page_fill(px, MX(L_X0), y + 2, MX(SET_X1M) - MX(L_X0), MU(L_PITCH) - 4, 0x6E64DC, 0.85f, 0.05f);
         value_text(set, val, sizeof val);
-        page_text(px, m, s_label[set], 20, y + 18, 19,
-                  sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0);
-        page_text(px, m, val, 350, y + 18, 19, sel ? 0xFFFFFF : 0xB4B4BC, 1);
-        if (sel && set == S_UNLOCKS)               /* a page, not a value */
-            page_text(px, m, ">", 428, y + 17, 17, 0xFFFFFF, 1);
-        else if (sel) {
-            page_text(px, m, "<", 272, y + 17, 17, 0xFFFFFF, 1);
-            page_text(px, m, ">", 428, y + 17, 17, 0xFFFFFF, 1);
-        }
-    }
-    if (focused && row >= 0 && row < n)
-        {   /* a help of two lines: split at its \n (Hurricane x2.1: the Chinese of the whole help, then split) */
-            const char *h = s_help[s_cat_rows[cat][row]], *zh = ngb_zh(h), *nl;
-            if (zh)
-                h = zh;
-            nl = strchr(h, '\n');
-            char first[160];
-            if (nl && (size_t)(nl - h) < sizeof first) {
-                memcpy(first, h, (size_t)(nl - h));
-                first[nl - h] = 0;
-                /* Hurricane: a line higher, so the second is where a help of one line is (below it the game's
-                 * Back prompt, which upstream's second line ran into); still clear of an eighth row (ROW_Y0 + 192) */
-                page_text_fit(px, m, first, 445, SET_HELP_Y - 18, 15, 0xFFFFFF, 2, 440);
-                page_text_fit(px, m, nl + 1, 445, SET_HELP_Y, 15, 0xFFFFFF, 2, 440);
-            } else {
-                page_text_fit(px, m, h, 445, SET_HELP_Y, 15, 0xFFFFFF, 2, 440);
+        if (set == S_MONITOR) {                        /* (a long name cut, "..." ending it, not made smaller) */
+            const float k = (float)PX_TW / PAGE_W;
+            size_t n = strlen(val);
+            while (n > 3 && text_width(&s_font_body, val, L_TEXT * 0.92f * k, 1.0f) * 1.06f / k > MU(SET_VAL_W)) {
+                if (!strcmp(val + n - 3, "..."))
+                    n -= 3;
+                if (n) n--;
+                while (n && ((unsigned char)val[n] & 0xC0) == 0x80)   /* (Hurricane: not inside a UTF-8 character) */
+                    n--;
+                while (n && (val[n - 1] == ' ' || val[n - 1] == '.'))
+                    n--;
+                if (n > sizeof val - 4)
+                    n = sizeof val - 4;
+                memcpy(val + n, "...", 4);
+                n += 3;
             }
         }
-
-    upload(&s_tex[2], px);
+        const float vc = MX(SET_VAL_XM) + (sel ? MU(12) : 0);   /* (the chosen plate is further right) */
+        const float nx = MX(L_TEXT_X) + (sel ? SEL_DX : 0);
+        float ax = 0, nw = MX(SET_VAL_XM - SET_VAL_W / 2 - 14) + (sel ? MU(12) : 0) - nx;   /* (the name's room) */
+        if (sel && !IS_ACTION(set) && !IS_VOL(set) && set != S_FOV) {   /* (out past a long value) */
+            const float k = (float)PX_TW / PAGE_W;
+            float vw = text_width(&s_font_body, val, L_TEXT * 0.92f * k, 1.0f) * 1.06f / k;
+            vw = vw > MU(SET_VAL_W) ? MU(SET_VAL_W) : vw;
+            ax = vw / 2 + MU(12) > MU(64) ? vw / 2 + MU(12) : MU(64);
+            if (vc - ax - MU(24) - nx < nw)            /* (the name made smaller before it runs into the "<") */
+                nw = vc - ax - MU(24) - nx;
+        }
+        page_text_sh(px, m, s_label[set], nx, base + (sel ? SEL_DROP(L_TEXT) : 0),
+                     sel ? L_TEXT * SEL_TEXT : L_TEXT, sel ? 0xFFFFFF : focused && row >= 0 ? 0xE6E6EB : 0xA0A0A8, 0, nw);
+                                                       /* (grey until a row has the cursor, not on the strip) */
+        if (IS_VOL(set)) {                             /* the Options menu's bar, its ends' values beside it */
+            page_vol_bar(px, m, vc, base, ngb_pc_setting(set), 0, 100);
+            continue;
+        }
+        if (set == S_FOV) {                            /* (the same: 50, the game's own, to 100) */
+            page_vol_bar(px, m, vc, base, ngb_pc_setting(set) ? ngb_pc_setting(set) : 50, 50, 100);
+            continue;
+        }
+        page_text_sh(px, m, val, vc, base, L_TEXT * 0.92f, sel ? 0xFFFFFF : 0xB4B4BC, 1, MU(SET_VAL_W));
+        if (ax > 0) {
+            page_text_sh(px, m, "<", vc - ax, base, L_TEXT, 0xFFFFFF, 1, 0);
+            page_text_sh(px, m, ">", vc + ax, base, L_TEXT, 0xFFFFFF, 1, 0);
+        }
+    }
+    const float mid = MX((L_X0 + SET_X1M) / 2);       /* more above, more below: the game's arrow plates, mid-list, */
+    const int list = focused && row >= 0;             /* once a row is chosen (as the game's) */
+    if (top > 0 && list)
+        page_more_at(px, mid, MY(L_Y0 - 19), 1);
+    if (top + SET_SHOWN < n && list)
+        page_more_at(px, mid, MY(L_Y0 + SET_SHOWN * L_PITCH + 4), 0);
+    if (focused && row >= 0 && row < n)
+        page_desc(px, m, s_help[s_cat_rows[cat][row]]);
+    page_upload(px);
 }
 
 
@@ -1132,12 +2640,17 @@ static void draw_page(int focused, int cat, int row)
  * (SIL Open Font License). Put back once the main menu is. */
 int ngb_recomp_menu_active(void);   /* src/pc_menu.c */
 void ngb_recomp_menu_seen(void);
-static uint32_t sprite_def(uint32_t id);
+
 
 #define RP_HEADER 0x23D
 #define RP_LABEL0 0x248
 #define RP_LABELS 6
 #define RP_WORDS 6
+#ifdef __ANDROID__
+static GuestTex s_rp_saves;
+uint32_t s_saves_def, s_saves_entry;
+static void rp_saves_reset(void);
+#endif
 static const char *const s_rp_word[RP_WORDS] = { "GRAPHICS SETTINGS", "DISPLAY SETTINGS", "SOUND SETTINGS",
                                                  "GAMEPLAY", "CHEATS", "CONTROLS" };
 
@@ -1147,7 +2660,7 @@ static struct {
     uint32_t orig;                /* the game's header pointer in the texture table */
 } s_rp[2];                        /* 0 the header, 1 the words */
 static float s_rp_uv[RP_LABELS][2], s_rp_orig_uv[RP_LABELS][2];
-static stbtt_fontinfo s_font_bold;
+stbtt_fontinfo s_font_bold;
 
 /* The letters of the picture px (w x h) between columns x0 and x1: the
  * rows of their capitals (bright texels), the colour of each row, and their
@@ -1295,6 +2808,32 @@ static int rp_make_words(uint32_t hdr, uint32_t pal)
     int ok = x < w - 8 && (s_rp[1].t.hdr || make_texture(&s_rp[1].t, w, h, MEM32(hdr + 0xC) & 0xFF));
     if (ok)
         upload(&s_rp[1].t, px);
+#ifdef __ANDROID__
+    if (ok && !s_saves_def) {
+        int sw_tex = 256;
+        uint32_t *spx = calloc((size_t)sw_tex * h, sizeof *spx);
+        if (spx) {
+            int sw = styled_word(spx, sw_tex, h, &s_font_body, "SAVES", sx, 4, &st, 1);
+            if (sw > 0 && 4 + sw + 2 < sw_tex && make_texture(&s_rp_saves, sw_tex, h, MEM32(hdr + 0xC) & 0xFF)) {
+                upload(&s_rp_saves, spx);
+                uint32_t entry = xbox_HeapAlloc(8, 8);
+                uint32_t def = xbox_HeapAlloc(0x18, 8);
+                if (entry && def) {
+                    MEM32(entry) = s_rp_saves.hdr;
+                    MEM32(entry + 4) = s_rp_saves.hdr;
+                    memcpy((void *)XBOX_PTR(def), (void *)XBOX_PTR(dexit), 0x18);
+                    MEMF(def) = 4.0f / sw_tex;
+                    MEMF(def + 8) = (float)(4 + sw + 2) / sw_tex;
+                    MEM32(def + 0x10) = SAVES_TEX;
+                    MEM16(def + 0x14) = (uint16_t)sw_tex;
+                    s_saves_entry = entry;
+                    s_saves_def = def;
+                }
+            }
+            free(spx);
+        }
+    }
+#endif
     free(px);
     free(ref);
     return ok;
@@ -1303,7 +2842,7 @@ static int rp_make_words(uint32_t hdr, uint32_t pal)
 /* The category column (sub_0021B380) draws six rows, each its plates then
  * its word: ours are five, so what comes after our last word (0x24C) until
  * the game's sixth (0x24D) is not drawn. */
-static int rp_skip(uint32_t id)
+int rp_skip(uint32_t id)
 {
     static int after;
     if (RP_WORDS >= RP_LABELS)                        /* six: the game's six rows, all drawn */
@@ -1322,7 +2861,7 @@ static int rp_skip(uint32_t id)
 void ngb_recomp_pictures_off(void);
 
 /* Each sprite the game queues while RECOMP SETTINGS is open: ours in place. */
-static void rp_check(uint32_t id)
+void rp_check(uint32_t id)
 {
     if (id != RP_HEADER && (id < RP_LABEL0 || id >= RP_LABEL0 + RP_LABELS))
         return;
@@ -1389,565 +2928,11 @@ void ngb_recomp_pictures_off(void)
             MEMF(d + 8) = s_rp_orig_uv[i][1];
         }
     }
+#ifdef __ANDROID__
+    rp_saves_reset();
+#endif
 }
 
-/* ---------- keyboard prompts ---------- */
-
-/* While the keyboard and mouse are in use (xboxrecomp's
- * xbox_InputKeyboardActive), the game's button icons -- one 128x32 texture,
- * X Y B A L R in 21x23 cells (sprites 5-10) -- are keys and mouse buttons
- * instead: Xelu's dark keyboard and mouse prompts (CC0, assets/prompts/keys,
- * embedded), drawn at KS times the texture's size. In play the keys and
- * buttons bound to the actions (src/bindings.c); in the menus the mouse
- * buttons (choose, back), K, Space, Shift and Q. A key the set has no
- * picture of: its blank key with the key's name. */
-int xbox_InputKeyboardActive(void);
-int ngb_menu_up(void);
-
-#include <SDL_scancode.h>
-#include "stb_image.h"            /* the decoder is the renderer's (texpack.c) */
-extern const struct { const char *name; const unsigned char *data; const unsigned int *len; } ngb_key_pngs[];
-extern const int ngb_key_png_count;
-
-#define KC_W 128
-#define KC_H 32
-#define KC_CELL_W 21
-#define KC_CELL_H 23
-#define KS 4                      /* the icons drawn at 4x the game's texture */
-
-/* The picture's name for an input (src/bindings.h), or NULL: none in the set -- also for keys a picture would
- * show the same as another's (Mouse 4 and 5, the right-hand Shift, Ctrl, Alt and Windows keys, the keypad's):
- * key_icon writes their names on a blank key instead. */
-static const char *key_picture(int in)
-{
-    static char name[40];
-    if (in & BIND_MOUSE) {
-        int b = in & 0xFF;
-        return b == 1 ? "Mouse_Left_Key_Dark" : b == 2 ? "Mouse_Middle_Key_Dark" : b == 3 ? "Mouse_Right_Key_Dark"
-                                                                                       : NULL;
-    }
-    if (in >= SDL_SCANCODE_A && in <= SDL_SCANCODE_Z) {
-        snprintf(name, sizeof name, "%c_Key_Dark", 'A' + (in - SDL_SCANCODE_A));
-        return name;
-    }
-    if (in >= SDL_SCANCODE_1 && in <= SDL_SCANCODE_0) {
-        snprintf(name, sizeof name, "%d_Key_Dark", in == SDL_SCANCODE_0 ? 0 : 1 + (in - SDL_SCANCODE_1));
-        return name;
-    }
-    if (in >= SDL_SCANCODE_F1 && in <= SDL_SCANCODE_F12) {
-        snprintf(name, sizeof name, "F%d_Key_Dark", 1 + (in - SDL_SCANCODE_F1));
-        return name;
-    }
-    switch (in) {
-    case SDL_SCANCODE_SPACE:        return "Space_Key_Dark";
-    case SDL_SCANCODE_LSHIFT:       return "Shift_Key_Dark";
-    case SDL_SCANCODE_LCTRL:        return "Ctrl_Key_Dark";
-    case SDL_SCANCODE_LALT:         return "Alt_Key_Dark";
-    case SDL_SCANCODE_TAB:          return "Tab_Key_Dark";
-    case SDL_SCANCODE_ESCAPE:       return "Esc_Key_Dark";
-    case SDL_SCANCODE_RETURN:       return "Enter_Key_Dark";
-    case SDL_SCANCODE_BACKSPACE:    return "Backspace_Key_Dark";
-    case SDL_SCANCODE_CAPSLOCK:     return "Caps_Lock_Key_Dark";
-    case SDL_SCANCODE_DELETE:       return "Del_Key_Dark";
-    case SDL_SCANCODE_INSERT:       return "Insert_Key_Dark";
-    case SDL_SCANCODE_HOME:         return "Home_Key_Dark";
-    case SDL_SCANCODE_END:          return "End_Key_Dark";
-    case SDL_SCANCODE_PAGEUP:       return "Page_Up_Key_Dark";
-    case SDL_SCANCODE_PAGEDOWN:     return "Page_Down_Key_Dark";
-    case SDL_SCANCODE_UP:           return "Arrow_Up_Key_Dark";
-    case SDL_SCANCODE_DOWN:         return "Arrow_Down_Key_Dark";
-    case SDL_SCANCODE_LEFT:         return "Arrow_Left_Key_Dark";
-    case SDL_SCANCODE_RIGHT:        return "Arrow_Right_Key_Dark";
-    case SDL_SCANCODE_MINUS:        return "Minus_Key_Dark";
-    case SDL_SCANCODE_KP_PLUS:      return "Plus_Key_Dark";
-    case SDL_SCANCODE_LEFTBRACKET:  return "Bracket_Left_Key_Dark";
-    case SDL_SCANCODE_RIGHTBRACKET: return "Bracket_Right_Key_Dark";
-    case SDL_SCANCODE_SEMICOLON:    return "Semicolon_Key_Dark";
-    case SDL_SCANCODE_APOSTROPHE:   return "Quote_Key_Dark";
-    case SDL_SCANCODE_SLASH:        return "Slash_Key_Dark";
-    case SDL_SCANCODE_GRAVE:        return "Tilda_Key_Dark";
-    case SDL_SCANCODE_COMMA:        return "Mark_Left_Key_Dark";
-    case SDL_SCANCODE_PERIOD:       return "Mark_Right_Key_Dark";
-    case SDL_SCANCODE_NUMLOCKCLEAR: return "Num_Lock_Key_Dark";
-    case SDL_SCANCODE_PRINTSCREEN:  return "Print_Screen_Key_Dark";
-    case SDL_SCANCODE_LGUI:         return "Win_Key_Dark";
-    default:                        return NULL;
-    }
-}
-
-static uint8_t *key_png(const char *name, int *w, int *h)
-{
-    for (int i = 0; name && i < ngb_key_png_count; i++)
-        if (!strcmp(ngb_key_pngs[i].name, name)) {
-            int n;
-            return stbi_load_from_memory(ngb_key_pngs[i].data, (int)*ngb_key_pngs[i].len, w, h, &n, 4);
-        }
-    return NULL;
-}
-
-/* An embedded picture into px (pw wide) over the box (x0, y0)-(x1, y1), its shape kept, centred, box
- * filtered (straight alpha, over what is there); where it went in at (ox, oy, w, h). 0: no such picture. */
-static int picture_icon(uint32_t *px, int pw, int ph, float x0, float y0, float x1, float y1, const char *name,
-                        float at[4])
-{
-    int iw, ih;
-    uint8_t *img = key_png(name, &iw, &ih);
-    if (!img)
-        return 0;
-    /* the picture without its clear margin, as large as fits, its shape kept */
-    int bx0 = iw, by0 = ih, bx1 = -1, by1 = -1;
-    for (int v = 0; v < ih; v++)
-        for (int u = 0; u < iw; u++)
-            if (img[4 * (v * iw + u) + 3] > 8) {
-                if (u < bx0) bx0 = u;
-                if (u > bx1) bx1 = u;
-                if (v < by0) by0 = v;
-                if (v > by1) by1 = v;
-            }
-    if (bx1 < bx0) {
-        stbi_image_free(img);
-        return 0;
-    }
-    float bw = (float)(bx1 - bx0 + 1), bh = (float)(by1 - by0 + 1);
-    float k = fminf((x1 - x0) / bw, (y1 - y0) / bh), dw = bw * k, dh = bh * k;
-    float ox = (x0 + x1 - dw) / 2, oy = (y0 + y1 - dh) / 2;
-    at[0] = ox; at[1] = oy; at[2] = dw; at[3] = dh;
-    for (int Y = (int)oy; Y < (int)ceilf(oy + dh) && Y < ph; Y++)
-        for (int X = (int)ox; X < (int)ceilf(ox + dw) && X < pw; X++) {
-            if (X < 0 || Y < 0)
-                continue;
-            float u0 = bx0 + (X - ox) / k, u1 = bx0 + (X + 1 - ox) / k;
-            float v0 = by0 + (Y - oy) / k, v1 = by0 + (Y + 1 - oy) / k;
-            float acc[4] = { 0 }, nn = 0;
-            for (int v = (int)floorf(v0); v < (int)ceilf(v1); v++)
-                for (int u = (int)floorf(u0); u < (int)ceilf(u1); u++) {
-                    nn++;
-                    if (u < 0 || v < 0 || u >= iw || v >= ih)
-                        continue;
-                    const uint8_t *q = &img[4 * (v * iw + u)];
-                    float a = q[3] / 255.0f;
-                    acc[0] += q[0] * a; acc[1] += q[1] * a; acc[2] += q[2] * a; acc[3] += a;
-                }
-            if (!nn || acc[3] <= 0)
-                continue;
-            float a = acc[3] / nn;
-            uint32_t c = (uint32_t)lroundf(acc[0] / acc[3]) << 16 | (uint32_t)lroundf(acc[1] / acc[3]) << 8 |
-                         (uint32_t)lroundf(acc[2] / acc[3]);
-            uint32_t d = px[Y * pw + X];
-            float da = (d >> 24) / 255.0f, oa = a + da * (1 - a);
-            uint32_t m = oa > 0 ? mix(d, c, a / oa) : c;
-            px[Y * pw + X] = (uint32_t)lroundf(oa * 255) << 24 | (m & 0xFFFFFF);
-        }
-    stbi_image_free(img);
-    return 1;
-}
-
-/* The input's picture into px (pw wide) over the box (x0, y0)-(x1, y1), square, centred (picture_icon); a
- * key the set lacks, its blank key with its name. */
-static void key_icon(uint32_t *px, int pw, int ph, float x0, float y0, float x1, float y1, int in)
-{
-    float at[4];
-    int blank = !picture_icon(px, pw, ph, x0, y0, x1, y1, key_picture(in), at);
-    if (blank && !picture_icon(px, pw, ph, x0, y0, x1, y1, "Blank_Black_Normal", at))
-        return;
-    float ox = at[0], oy = at[1], dw = at[2], dh = at[3], side = fminf(dw, dh);
-    if (blank) {                                       /* the key's name, in the set's light grey */
-        char label[64];
-        ngb_bind_input_name(in, label, sizeof label);
-        if (!s_font_bold.data && !stbtt_InitFont(&s_font_bold, ngb_font_label, 0))
-            return;
-        int game = s_game_font;
-        s_game_font = 0;
-        float size = side * 0.42f, tw = text_width(&s_font_bold, label, size, 1.0f);
-        if (tw > dw * 0.72f) {
-            size *= dw * 0.72f / tw;
-            tw = dw * 0.72f;
-        }
-        uint8_t *m = calloc((size_t)pw * ph, 1);
-        draw_text(m, pw, ph, &s_font_bold, label, size, 1.0f, ox + (dw - tw) / 2, oy + dh * 0.45f + size * 0.33f);
-        s_game_font = game;
-        for (int i = 0; i < pw * ph; i++)
-            if (m[i])
-                px[i] = (px[i] & 0xFF000000u) | (mix(px[i], 0xD8D8D8, m[i] / 255.0f) & 0xFFFFFF);
-        free(m);
-    }
-}
-
-static GuestTex s_kc[2];                  /* 0 in play, 1 in the menus */
-static int s_kc_made;                     /* 0 not yet, 1 made, -1 could not */
-static uint32_t s_kc_orig;                /* the game's texture header in the table */
-static unsigned s_kc_gen;                 /* the bindings play's icons were made from */
-
-static int kc_make(uint32_t fmt_low)
-{
-    static const int play_b[6] = { 2, 3, 1, 0, 6, 7 };   /* X Y B A L R */
-    int play[6];
-    for (int i = 0; i < 6; i++)
-        play[i] = ngb_bind_prompt(play_b[i]);
-    s_kc_gen = ngb_bind_generation();
-    /* in the menus the mouse: a left click chooses (where it points), a right click goes back */
-    static const int menu[6] = { BIND_MOUSE | 1, SDL_SCANCODE_K, BIND_MOUSE | 3, SDL_SCANCODE_SPACE,
-                                 SDL_SCANCODE_LSHIFT, SDL_SCANCODE_Q };
-    for (int t = 0; t < 2; t++) {
-        uint32_t *px = calloc(KC_W * KS * KC_H * KS, sizeof *px);
-        for (int i = 0; i < 6; i++) {
-            int in = t ? menu[i] : play[i];
-            float x = (float)(i * KC_CELL_W * KS);
-            if (in)
-                key_icon(px, KC_W * KS, KC_H * KS, x, 0, x + KC_CELL_W * KS, KC_CELL_H * KS, in);
-        }
-        int ok = s_kc[t].hdr || make_texture(&s_kc[t], KC_W * KS, KC_H * KS, fmt_low);
-        if (ok)
-            upload(&s_kc[t], px);
-        free(px);
-        if (!ok)
-            return 0;
-    }
-    return 1;
-}
-
-/* The tab row's first and last plates as last drawn (x0 y0 x1 y1, the
- * menu's 720x480), for the L and R plates' keys (kc_tab_keys). */
-static float s_tab_first[4], s_tab_last[4];
-static void kc_tab_seen(uint32_t id, float x0, float y0, float x1, float y1)
-{
-    float *r = id == 0x17B ? s_tab_first : s_tab_last;
-    r[0] = x0; r[1] = y0; r[2] = x1; r[3] = y1;
-    if (getenv("NGB_TAB_LOG")) {
-        static int n;
-        if (n++ % 120 == 0)
-            fprintf(stderr, "[TAB] %X at %.1f,%.1f-%.1f,%.1f\n", id, x0, y0, x1, y1);
-    }
-}
-
-/* The pause menu's L and R plates (in the tab row's own picture), on the
- * keyboard: Q and E keycaps over them, which change tabs in the menus
- * (src/keyboard.c); on a PlayStation pad its L2 and R2 (#113). Placed over
- * those plates. */
-#define TK_SPRITE (PT_SPRITE + 9)     /* + 0 Q / L2, + 1 E / R2 */
-#define TK_TEX    (PT_TEX + 9)
-static GuestTex s_tk[3];              /* 0 the keys, 1 the PlayStation buttons, 2 the Nintendo ones (ZL, ZR) */
-static uint32_t s_tk_entry, s_tk_defs;
-
-static int tk_ready(void)
-{
-    if (s_tk_defs)
-        return 1;
-    static int failed;
-    if (failed)
-        return 0;
-    for (int t = 0; t < 3; t++) {
-        uint32_t *px = calloc(64 * KS * 32 * KS, sizeof *px);
-        float at[4];
-        /* the prompts' keys (21 x 23 cells), larger */
-        if (t) {                  /* on a dark plate of their own: the pictures are wider than tall, the game's
-                                   * L and R plates square, and showed above and below them */
-            for (int i = 0; i < 2; i++) {
-                /* a rounded square a texel in from the cell's edges, its edge's pixels partly covered (no
-                 * steps along the corners once the texture is filtered down) */
-                float x0 = (float)(i * 32 * KS), r = 4.0f * KS, in = 1.0f, cw = 21.0f * KS, ch = 23.0f * KS;
-                for (int Y = 0; Y < 23 * KS; Y++)
-                    for (int X = 0; X < 21 * KS; X++) {
-                        float qx = X + 0.5f, qy = Y + 0.5f;
-                        float dx = fmaxf(0, fmaxf(in + r - qx, qx - (cw - in - r))),
-                              dy = fmaxf(0, fmaxf(in + r - qy, qy - (ch - in - r)));
-                        float a = fminf(1, fmaxf(0, r - sqrtf(dx * dx + dy * dy) + 0.5f));
-                        if (a > 0)
-                            px[Y * 64 * KS + (int)x0 + X] = (uint32_t)lroundf(a * 255) << 24 | 0x26262Bu;
-                    }
-                picture_icon(px, 64 * KS, 32 * KS, x0 + KS, KS, x0 + 20 * KS, 22 * KS,
-                             ngb_pad_picture(t, i ? XBOX_BUTTON_RTRIGGER : XBOX_BUTTON_LTRIGGER), at);
-            }
-        } else {
-            key_icon(px, 64 * KS, 32 * KS, 0, 0, 21 * KS, 23 * KS, SDL_SCANCODE_Q);
-            key_icon(px, 64 * KS, 32 * KS, 32 * KS, 0, 53 * KS, 23 * KS, SDL_SCANCODE_E);
-        }
-        if (!make_texture(&s_tk[t], 64 * KS, 32 * KS, 0x2A)) {
-            free(px);
-            failed = 1;
-            return 0;
-        }
-        upload(&s_tk[t], px);
-        free(px);
-    }
-    s_tk_entry = xbox_HeapAlloc(8, 8);
-    MEM32(s_tk_entry) = s_tk[0].hdr;
-    MEM32(s_tk_entry + 4) = s_tk[0].hdr;
-    uint32_t d = xbox_HeapAlloc(0x18 * 2, 8);
-    for (int i = 0; i < 2; i++, d += 0x18) {
-        MEMF(d) = i * 0.5f; MEMF(d + 4) = 0; MEMF(d + 8) = i * 0.5f + 21.0f / 64; MEMF(d + 12) = 23.0f / 32;
-        MEM32(d + 0x10) = TK_TEX;
-        MEM16(d + 0x14) = 64;                          /* the texture's size: a slice of it is drawn */
-        MEM16(d + 0x16) = 32;
-    }
-    s_tk_defs = d - 0x18 * 2;
-    return 1;
-}
-
-static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, float sy, float bright, float alpha);
-
-static void kc_tab_keys(void)
-{
-    if (getenv("NGB_TAB_LOG")) {
-        static int n;
-        if (n++ % 120 == 0)
-            fprintf(stderr, "[TAB] tick: kbm %d first %.1f..%.1f\n", xbox_InputKeyboardActive(), s_tab_first[0], s_tab_first[2]);
-    }
-    int set = ngb_pad_set();      /* -1 the keys, 1 PlayStation, 2 Nintendo: their pictures; 0 the game's own */
-    if (!set || s_tab_first[2] <= s_tab_first[0] || !tk_ready())
-        return;
-    MEM32(s_tk_entry) = MEM32(s_tk_entry + 4) = s_tk[set < 0 ? 0 : set].hdr;
-    /* Over the row's L and R plates, at their size: they stay at x 52..84 and 636..668 whichever tab is
-     * chosen (the tabs' plates between them grow and move), 44..76 high with the row at rest -- 18.5
-     * above the Weapon plate's centre, which follows the row as it slides in */
-    float cy = (s_tab_first[1] + s_tab_first[3]) / 2;
-    int y = (int)lroundf(cy - 18.5f);
-    if (getenv("NGB_TAB_LOG")) {
-        static int n;
-        if (n++ % 120 == 0)
-            fprintf(stderr, "[TAB] keys at y %d\n", y);
-    }
-    sprite(TK_SPRITE, 52, y - 1, 0x1F0, 0, 34.0f / 21, 34.0f / 23, 1.0f, 1.0f);   /* on the 32 x 32 plate */
-    sprite(TK_SPRITE + 1, 636, y - 1, 0x1F0, 0, 34.0f / 21, 34.0f / 23, 1.0f, 1.0f);
-}
-
-/* Each button icon the game queues: the texture for the device in use. */
-static void kc_check(uint32_t id)
-{
-    if (id < 5 || id > 10 || s_kc_made < 0 || getenv("NGB_PAD_PROMPTS"))
-        return;
-    uint32_t def = sprite_def(id);
-    if (!def)
-        return;
-    uint32_t entry = 0x8DBB28 + MEM32(def + 0x10) * 8, now = MEM32(entry);
-    int ours = s_kc_made > 0 && (now == s_kc[0].hdr || now == s_kc[1].hdr);
-    if (!ngb_prompts_keys()) {
-        if (ours)
-            MEM32(entry) = s_kc_orig;                   /* the controller's icons back */
-        return;
-    }
-    if (!s_kc_made) {
-        s_kc_made = now && kc_make(MEM32(now + 0xC) & 0xFF) ? 1 : -1;
-        if (s_kc_made < 0)
-            return;
-    } else if (s_kc_gen != ngb_bind_generation()) {
-        kc_make(0);                                   /* the bindings changed: play's icons again */
-    }
-    if (!ours)
-        s_kc_orig = now;
-    MEM32(entry) = s_kc[ngb_menu_up() ? 1 : 0].hdr;
-}
-
-/* ---------- PlayStation prompts ---------- */
-
-/* With a PlayStation pad in use (ngb_pad_prompts_ps, src/bindings.c), the game's button icons are its
- * buttons instead (#113): the X Y B A L R texture's cells (sprites 5-10) Square, Triangle, Circle, Cross,
- * L2 and R2 (the triggers), and the Black and White buttons' icons (sprites 0xB and 0xC, a texture each)
- * L1 and R1, the buttons they are on. Xelu's PS3 set (CC0, assets/prompts/ps): the symbols in their
- * colours on black buttons, as on the DualShock 2 of the game's time. Each picture goes where its
- * sprite's definition takes it from, at KS times the texture's size. */
-static const struct { uint16_t id; uint8_t slot; uint8_t button; } k_ps[8] = {
-    { 5, 0, XBOX_BUTTON_X }, { 6, 0, XBOX_BUTTON_Y }, { 7, 0, XBOX_BUTTON_B }, { 8, 0, XBOX_BUTTON_A },
-    { 9, 0, XBOX_BUTTON_LTRIGGER }, { 10, 0, XBOX_BUTTON_RTRIGGER }, { 0xB, 1, XBOX_BUTTON_BLACK },
-    { 0xC, 2, XBOX_BUTTON_WHITE },
-};
-/* A Nintendo pad's the same way (#170): Xelu's Switch set, by label or by place (ngb_pad_picture). */
-static struct {
-    GuestTex t;
-    uint32_t orig;                /* the game's texture header in the table */
-    int made;                     /* 0 not yet, 1 made, -1 could not */
-    unsigned gen;                 /* (Nintendo's: the layout it was made for) */
-} s_ps[2][3];                     /* [0 PlayStation, 1 Nintendo]: 0 the cells' texture, 1 Black's, 2 White's */
-
-static int ps_make(int set, int slot, uint32_t entry, uint32_t hdr)
-{
-    int w, h;
-    uint32_t *game = read_texture(hdr, MEM32(entry + 4), &w, &h);
-    if (!game)
-        return 0;
-    free(game);
-    uint32_t *px = calloc((size_t)w * KS * h * KS, sizeof *px);
-    for (int i = 0; i < 8; i++) {
-        uint32_t d = k_ps[i].slot == slot ? sprite_def(k_ps[i].id) : 0;
-        if (!d)
-            continue;
-        float at[4];
-        picture_icon(px, w * KS, h * KS, MEMF(d) * w * KS, MEMF(d + 4) * h * KS, MEMF(d + 8) * w * KS,
-                     MEMF(d + 12) * h * KS, ngb_pad_picture(set + 1, k_ps[i].button), at);
-    }
-    GuestTex *t = &s_ps[set][slot].t;
-    int ok = t->hdr || make_texture(t, w * KS, h * KS, MEM32(hdr + 0xC) & 0xFF);
-    if (ok)
-        upload(t, px);
-    free(px);
-    return ok;
-}
-
-/* White's icon (sprite 0xC) is drawn at about half the size of Black's (0xB), as the Xbox controller's
- * White button is smaller; as R1 it is drawn the size of L1: its definition's texture size (which, with
- * its corners, is the size it is drawn at, about its middle) made Black's drawn size over its own corners.
- * The game's back when the pad's own icons are. */
-static void ps_white_size(uint32_t def, int big)
-{
-    static uint16_t orig[2];
-    static int grown;
-    if (!def || big == grown)
-        return;
-    uint32_t b = sprite_def(0xB);
-    if (big && b) {
-        orig[0] = MEM16(def + 0x14);
-        orig[1] = MEM16(def + 0x16);
-        float w = (MEMF(b + 8) - MEMF(b)) * MEM16(b + 0x14), h = (MEMF(b + 12) - MEMF(b + 4)) * MEM16(b + 0x16);
-        MEM16(def + 0x14) = (uint16_t)lroundf(w / (MEMF(def + 8) - MEMF(def)));
-        MEM16(def + 0x16) = (uint16_t)lroundf(h / (MEMF(def + 12) - MEMF(def + 4)));
-        grown = 1;
-    } else if (!big) {
-        MEM16(def + 0x14) = orig[0];
-        MEM16(def + 0x16) = orig[1];
-        grown = 0;
-    }
-}
-
-/* Each button icon the game queues, before the keyboard's (kc_check): the PlayStation or Nintendo pictures
- * while such a pad is in use, else the game's own back. */
-static void ps_check(uint32_t id)
-{
-    if (id < 5 || id > 0xC)
-        return;
-    int slot = id <= 10 ? 0 : (int)id - 10, set = ngb_pad_set() - 1;
-    uint32_t def = sprite_def(id);
-    if (!def)
-        return;
-    uint32_t entry = 0x8DBB28 + MEM32(def + 0x10) * 8, now = MEM32(entry);
-    int ours = -1;                /* the set whose texture is there now */
-    for (int k = 0; k < 2; k++)
-        if (s_ps[k][slot].made > 0 && now == s_ps[k][slot].t.hdr)
-            ours = k;
-    if (set < 0 || set > 1 || s_ps[set][slot].made < 0) {
-        if (ours >= 0)
-            MEM32(entry) = s_ps[ours][slot].orig;
-        if (slot == 2)
-            ps_white_size(def, 0);
-        return;
-    }
-    if (slot == 2)
-        ps_white_size(def, 1);
-    if (ours < 0)                 /* (the keys' texture there: the game's is the one it replaced) */
-        s_ps[set][slot].orig = slot == 0 && s_kc_made > 0 && (now == s_kc[0].hdr || now == s_kc[1].hdr) ? s_kc_orig
-                                                                                                         : now;
-    else if (ours != set)
-        s_ps[set][slot].orig = s_ps[ours][slot].orig;
-    if (!s_ps[set][slot].made || (set == 1 && s_ps[set][slot].gen != ngb_bind_generation())) {
-        s_ps[set][slot].gen = ngb_bind_generation();
-        s_ps[set][slot].made = ps_make(set, slot, entry, s_ps[set][slot].orig) ? 1 : -1;
-        if (s_ps[set][slot].made < 0) {
-            MEM32(entry) = s_ps[set][slot].orig;
-            return;
-        }
-    }
-    MEM32(entry) = s_ps[set][slot].t.hdr;
-}
-
-/* ---------- "hold" prompts ---------- */
-
-/* The techniques' "hold the button" icons (sprites 0x1CE-0x1D3, #125) are a texture of their own: X Y B A L R
- * cells 21 wide, a down arrow (rows 2-16) over the button (rows 13-29). With PlayStation or keyboard
- * prompts each button is that one's picture instead, the game's arrow over it. They are play's buttons,
- * so the keyboard's are play's keys, not the menu's. */
-static struct {
-    GuestTex t[3];                /* 0 PlayStation, 1 the keys, 2 Nintendo */
-    uint32_t orig;                /* the game's texture header in the table */
-    int made[3];                  /* 0 not yet, 1 made, -1 could not */
-    unsigned gen[3];              /* the bindings the keys' (and Nintendo's layout) one was made from */
-} s_hold;
-
-/* Whether the cell's pixel (x, y) is the arrow: its shaft, then its head narrowing to the tip. */
-static int hold_arrow(int x, int y)
-{
-    if (y < 2 || y > 16)
-        return 0;
-    if (y <= 8)
-        return x >= 6 && x <= 14;
-    if (y <= 11)
-        return x >= 3 && x <= 17;
-    return x >= y - 8 && x <= 28 - y;
-}
-
-static int hold_make(int kind, uint32_t entry, uint32_t hdr)
-{
-    static const int play_b[6] = { 2, 3, 1, 0, 6, 7 };   /* X Y B A L R */
-    int keys = kind == 1;
-    int w, h;
-    uint32_t *game = read_texture(hdr, MEM32(entry + 4), &w, &h);
-    if (!game)
-        return 0;
-    if (w < 6 * 21 || h < 30) {
-        free(game);
-        return 0;
-    }
-    uint32_t *px = calloc((size_t)w * KS * h * KS, sizeof *px);
-    float at[4];
-    for (int i = 0; i < 6; i++) {
-        float x0 = (float)(i * 21 * KS), y0 = 14.0f * KS, x1 = x0 + 21 * KS, y1 = 31.5f * KS;
-        if (keys) {
-            int in = ngb_bind_prompt(play_b[i]);
-            if (in)
-                key_icon(px, w * KS, h * KS, x0, y0, x1, y1, in);
-        } else {
-            picture_icon(px, w * KS, h * KS, x0, y0, x1, y1, ngb_pad_picture(kind ? 2 : 1, play_b[i]), at);
-        }
-    }
-    /* The game's arrow over them, two rows higher (the top two are clear): a PlayStation button is
-     * smaller than the Xbox one, so its symbol sits higher and the arrow's tip would cover it. */
-    for (int Y = 0; Y < (h - 2) * KS; Y++)
-        for (int X = 0; X < 6 * 21 * KS; X++) {
-            int gx = X / KS, gy = Y / KS + 2;
-            uint32_t c = game[gy * w + gx];
-            if (!hold_arrow(gx % 21, gy) || (c >> 24) < 8)
-                continue;
-            float a = (c >> 24) / 255.0f;
-            uint32_t d = px[Y * w * KS + X];
-            float da = (d >> 24) / 255.0f, oa = a + da * (1 - a);
-            uint32_t m = mix(d, c & 0xFFFFFF, a / oa);
-            px[Y * w * KS + X] = (uint32_t)lroundf(oa * 255) << 24 | (m & 0xFFFFFF);
-        }
-    free(game);
-    GuestTex *t = &s_hold.t[kind];
-    int ok = t->hdr || make_texture(t, w * KS, h * KS, MEM32(hdr + 0xC) & 0xFF);
-    if (ok)
-        upload(t, px);
-    free(px);
-    return ok;
-}
-
-static void hold_check(uint32_t id)
-{
-    if (id < 0x1CE || id > 0x1D3)
-        return;
-    uint32_t def = sprite_def(id), y = sprite_def(0x1CF);
-    if (!def || !y || MEM32(def + 0x10) != MEM32(y + 0x10))   /* (the cells of one texture only) */
-        return;
-    uint32_t entry = 0x8DBB28 + MEM32(def + 0x10) * 8, now = MEM32(entry);
-    int ours = now && (now == s_hold.t[0].hdr || now == s_hold.t[1].hdr || now == s_hold.t[2].hdr);
-    int set = ngb_pad_set(), kind = set < 0 ? 1 : set == 1 ? 0 : set == 2 ? 2 : -1;
-    if (kind < 0 || s_hold.made[kind] < 0) {
-        if (ours)
-            MEM32(entry) = s_hold.orig;               /* the controller's icons back */
-        return;
-    }
-    if (!ours)
-        s_hold.orig = now;
-    if (!s_hold.made[kind] || (kind && s_hold.gen[kind] != ngb_bind_generation())) {
-        /* (the keys' picture is the one the bindings make, Nintendo's the one its layout does) */
-        s_hold.gen[kind] = ngb_bind_generation();
-        s_hold.made[kind] = hold_make(kind, entry, s_hold.orig) ? 1 : -1;
-        if (s_hold.made[kind] < 0) {
-            MEM32(entry) = s_hold.orig;
-            return;
-        }
-    }
-    MEM32(entry) = s_hold.t[kind].hdr;
-}
 
 /* ---------- making it ---------- */
 
@@ -1955,7 +2940,7 @@ uint32_t *ngb_guest_texture(uint32_t hdr, uint32_t pal_hdr, int *w, int *h);
 uint32_t ngb_sprite_def(uint32_t id);
 
 /* The game's sprite definition for an id, as sub_0021A960 finds it. */
-static uint32_t sprite_def(uint32_t id)
+uint32_t sprite_def(uint32_t id)
 {
     for (uint32_t g = 0x452A6C; g < 0x45A7F4; g += 0x34)
         if (MEM32(g - 32) && MEM32(g) <= id && id < MEM32(g) + MEM32(g + 4))
@@ -2033,8 +3018,10 @@ static int pt_ready(void)
         return 0;
     }
     uint32_t fmt_low = MEM32(hdr + 0xC) & 0xFF;
+    /* (the page: in its tiles, or the whole of it in one texture if they cannot be made; not both, the contiguous
+     *  memory is short) */
     if (!make_texture(&s_tex[0], w, h, fmt_low) || !make_texture(&s_tex[1], w, h, fmt_low) ||
-        !make_texture(&s_tex[2], PAGE_TW, PAGE_TH, fmt_low)) {
+        (!(pgt_ready() && sl_ready()) && !make_texture(&s_tex[2], PAGE_TW, PAGE_TH, fmt_low))) {
         free(plate);
         return 0;
     }
@@ -2063,12 +3050,12 @@ static int pt_ready(void)
     return 1;
 }
 
-static int pt_tabs(void) { return pt_ready() ? 7 : 6; }
+int pt_tabs(void) { return pt_ready() ? 7 : 6; }
 /* Exit's row: the last, so 5 without the seventh tab, 6 with. */
-#define EXIT_TAB (pt_tabs() == 7 ? 6u : 5u)
+
 
 /* x of tab i (0-6) when there are seven: the six's, closed up. */
-static int pt_tab_x(int i, int x6)
+int pt_tab_x(int i, int x6)
 {
     if (pt_tabs() != 7)
         return x6;
@@ -2076,7 +3063,7 @@ static int pt_tab_x(int i, int x6)
         x6 = 610;                                    /* after Settings (525) */
     return 74 + (int)lroundf((x6 - 80) * 0.88f);
 }
-#define PT_SCALE 0.88f
+
 
 /* ---------- calling the game ---------- */
 
@@ -2087,6 +3074,90 @@ static void restore(const Saved *s) { ebx = s->s_ebx; esi = s->s_esi; edi = s->s
 void sub_002216B0(void);
 void sub_00221170(void);
 void sub_001E3400(void);
+void sub_001E3250(void);
+void sub_0031E790(void);
+void sub_001DB4B0(void);
+
+/* ---------- the game's volumes ----------
+ *
+ * OPTIONS' Audio Settings: Music, Sound Effects and Voice, 0-100, the system data's bytes 0x87-0x89 (live at
+ * 0xDB9380: 0xDB9407-0xDB9409; the Options menu works on its copy at 0xDA4260, put back and saved as it closes,
+ * sub_0017CC20). Set here as that page sets them (src/recomp/gen: sub_0017EB1A): Music through sub_001E3250, Sound
+ * Effects into 0x44D458/0x44D45C, Voice into 0x44D460 and sub_0031E790. The pause menu's changes are saved as the
+ * game saves the system data (sub_001DB4B0: its checksum, then the file) when the row or the page is left. */
+int ngb_recomp_menu_active(void);   /* src/pc_menu.c */
+static int s_vol_dirty;
+static uint32_t s_vol_at;
+static void volume_flush(void);
+
+int ngb_volume(int k)
+{
+    if (k < 0 || k > 2)
+        return 0;
+    return ngb_recomp_menu_active() ? MEM8(0xDA42E7 + k) : MEM8(0xDB9407 + k);
+}
+
+/* The game's own table of them (0x42D3A9: per volume its lowest, highest and default; OPTIONS' Default Settings,
+ * sub_001DA8A0) */
+int ngb_volume_default(int k) { return k >= 0 && k <= 2 ? MEM8(0x42D3AB + 3 * k) : 60; }
+
+void ngb_volume_set(int k, int v)
+{
+    if (k < 0 || k > 2)
+        return;
+    const int lo = MEM8(0x42D3A9 + 3 * k), hi = MEM8(0x42D3AA + 3 * k);
+    v = v < lo ? lo : v > hi ? hi : v;
+    MEM8(0xDB9407 + k) = (uint8_t)v;
+    if (ngb_recomp_menu_active())
+        MEM8(0xDA42E7 + k) = (uint8_t)v;                /* (the Options menu's copy, put back as it closes) */
+    else
+        s_vol_dirty = 1;                               /* (saved as the row is left, the page or the pause menu closed) */
+    Saved sv;
+    save(&sv);
+    const uint32_t s_eax = eax, s_ecx = ecx, s_edx = edx;
+    esp = (esp - 0x40) & ~0xFu;
+    if (k == 0) {
+        eax = (uint32_t)v;
+        PUSH32(esp, 0);
+        sub_001E3250();
+    } else if (k == 1) {
+        MEM32(0x44D45C) = (uint32_t)v;
+        MEM32(0x44D458) = (uint32_t)v;
+    } else {
+        MEM32(0x44D460) = (uint32_t)v;
+        PUSH32(esp, 0);
+        sub_0031E790();
+    }
+    eax = s_eax; ecx = s_ecx; edx = s_edx;
+    restore(&sv);
+    s_vol_at = SDL_GetTicks();                         /* (saved 300 ms after the last change: ngb_volume_tick) */
+}
+
+/* Each frame (src/cheats.c's frame tick, the game's thread): a volume changed in the pause menu saved once it has
+ * stayed 300 ms -- held Left / Right, or Default Settings' three, one save */
+void ngb_volume_tick(void)
+{
+    if (s_vol_dirty && SDL_GetTicks() - s_vol_at >= 300)
+        volume_flush();
+}
+
+/* The pause menu's volume changes saved */
+static void volume_flush(void)
+{
+    if (!s_vol_dirty || MEM8(0xD7D2BE))                /* (the system data unusable, its load failed: not saved) */
+        return;
+    s_vol_dirty = 0;
+    Saved sv;
+    save(&sv);
+    const uint32_t s_eax = eax, s_ecx = ecx, s_edx = edx;
+    esp = (esp - 0x40) & ~0xFu;
+    PUSH32(esp, 0);
+    sub_001DB4B0();
+    eax = s_eax; ecx = s_ecx; edx = s_edx;
+    restore(&sv);
+    fprintf(stderr, "[SETTINGS] volumes saved: music %d, effects %d, voice %d\n", MEM8(0xDB9407), MEM8(0xDB9408),
+            MEM8(0xDB9409));
+}
 
 static void play_sound(int which)
 {
@@ -2100,8 +3171,8 @@ static void play_sound(int which)
 }
 
 /* One sprite into the game's list, as its own menu code does it. */
-static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, float sy,
-                   float bright, float alpha)
+static void sprite_rgba_flip(uint32_t id, int x, int y, int z, uint8_t anchor, uint8_t flip_x,
+                             float sx, float sy, float bright, float alpha, uint32_t argb)
 {
     Saved sv;
     save(&sv);
@@ -2112,7 +3183,7 @@ static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, f
     MEM16(p + 6) = (uint16_t)y;
     MEM16(p + 8) = (uint16_t)z;
     MEM8(p + 0xA) = anchor;
-    MEM8(p + 0xB) = 1;
+    MEM8(p + 0xB) = flip_x;
     MEM8(p + 0xC) = 1;
     MEM32(p + 0x10) = 0;
     MEMF(p + 0x14) = sx;
@@ -2120,7 +3191,7 @@ static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, f
     MEMF(p + 0x1C) = bright;
     MEMF(p + 0x20) = alpha;
     MEMF(p + 0x24) = 0;
-    MEM32(p + 0x28) = 0xFFFFFFFFu;
+    MEM32(p + 0x28) = argb;                           /* (the colour the sprite is tinted, as the game's 0xBA's 0xFF8181FF) */
     if (MEM32(0x43B490) == 1 && MEM32(0x8F7DFC) < MEM32(0x8F7DF8)) {
         ecx = MEM32(0x8F7DFC);
         esi = ecx * 0x70 + MEM32(0x8F7DF4);
@@ -2143,16 +3214,133 @@ static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, f
     restore(&sv);
 }
 
+void sprite_rgba(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, float sy, float bright, float alpha, uint32_t argb)
+{
+    sprite_rgba_flip(id, x, y, z, anchor, 1, sx, sy, bright, alpha, argb);
+}
+
+void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, float sy, float bright, float alpha)
+{
+    sprite_rgba_flip(id, x, y, z, anchor, 1, sx, sy, bright, alpha, 0xFFFFFFFFu);
+}
+
+#ifdef __ANDROID__
+typedef struct {
+    uint32_t id;
+    int16_t x, y;
+    uint16_t z;
+    uint8_t anchor, flip_x;
+    float sx, sy, alpha;
+} RpCapSprite;
+
+int s_rp_emitting, s_rp_pending;
+static RpCapSprite s_rp_hi[4], s_rp_hi_tmp[4], s_rp_row5[8], s_rp_word5;
+static int s_rp_hi_n, s_rp_hi_tmp_n, s_rp_row5_n, s_rp_has_hi, s_rp_in_row5, s_rp_have_bar5;
+static int16_t s_rp_y4, s_rp_y5 = 0, s_rp_dy = 38, s_rp_bar5_x, s_rp_bar5_y;
+static int s_rp_have_y4;
+
+static void rp_saves_reset(void)
+{
+    s_rp_pending = 0;
+    s_rp_in_row5 = 0;
+    s_rp_row5_n = 0;
+    s_rp_hi_tmp_n = 0;
+    s_rp_have_y4 = 0;
+    s_rp_have_bar5 = 0;
+}
+
+void rp_saves_capture(uint32_t p)
+{
+    uint32_t id = MEM32(p) & 0xFFFF;
+    if (id < 0x242 || id > RP_LABEL0 + 5)
+        return;
+    RpCapSprite sp = {
+        id, (int16_t)MEM16(p + 4), (int16_t)MEM16(p + 6), MEM16(p + 8),
+        MEM8(p + 0xA), MEM8(p + 0xB), MEMF(p + 0x14), MEMF(p + 0x18), MEMF(p + 0x20)
+    };
+    if (id == 0x242 || id == 0x243) {
+        if (s_rp_hi_tmp_n < 4)
+            s_rp_hi_tmp[s_rp_hi_tmp_n++] = sp;
+    } else if (id == 0x245) {
+        if (s_rp_hi_tmp_n > 0) {
+            for (int i = 0; i < s_rp_hi_tmp_n; i++) {
+                s_rp_hi[i] = s_rp_hi_tmp[i];
+                s_rp_hi[i].x = (int16_t)(s_rp_hi[i].x - sp.x);
+                s_rp_hi[i].y = (int16_t)(s_rp_hi[i].y - sp.y);
+            }
+            s_rp_hi_n = s_rp_hi_tmp_n;
+            s_rp_has_hi = 1;
+            s_rp_hi_tmp_n = 0;
+        }
+        if (s_rp_in_row5 && s_rp_row5_n < 8) {
+            s_rp_bar5_x = sp.x;
+            s_rp_bar5_y = sp.y;
+            s_rp_have_bar5 = 1;
+            s_rp_row5[s_rp_row5_n++] = sp;
+        }
+    } else if (id == 0x244) {
+        if (s_rp_in_row5 && s_rp_row5_n < 8)
+            s_rp_row5[s_rp_row5_n++] = sp;
+    } else if (id == RP_LABEL0 + 4) {
+        s_rp_y4 = sp.y;
+        s_rp_have_y4 = 1;
+        s_rp_in_row5 = 1;
+        s_rp_row5_n = 0;
+        s_rp_have_bar5 = 0;
+        s_rp_hi_tmp_n = 0;
+    } else if (id == RP_LABEL0 + 5) {
+        s_rp_word5 = sp;
+        s_rp_y5 = sp.y;
+        if (s_rp_have_y4 && s_rp_y5 > s_rp_y4)
+            s_rp_dy = (int16_t)(s_rp_y5 - s_rp_y4);
+        s_rp_in_row5 = 0;
+    }
+}
+
+void ngb_recomp_saves_emit(void)
+{
+    if (!s_rp_pending || !s_saves_def || s_rp_row5_n == 0 || !ngb_recomp_menu_active())
+        return;
+    s_rp_pending = 0;
+    int state = ngb_recomp_saves_state();
+    int row5_open = (MEM8(0xDA41D0) == 15);
+    int x_shift = (row5_open ? -15 : 0) + (state == 2 ? 15 : 0);
+    float bright = (state == 0) ? 0.5f : 1.0f;
+    int16_t bar_x = (int16_t)((s_rp_have_bar5 ? s_rp_bar5_x : s_rp_row5[0].x) + x_shift);
+    int16_t bar_y = (int16_t)((s_rp_have_bar5 ? s_rp_bar5_y : s_rp_row5[0].y) + s_rp_dy);
+
+    s_rp_emitting = 1;
+    if ((state == 1 || state == 2) && s_rp_has_hi) {
+        for (int i = 0; i < s_rp_hi_n; i++)
+            sprite_rgba_flip(s_rp_hi[i].id, bar_x + s_rp_hi[i].x, bar_y + s_rp_hi[i].y, s_rp_hi[i].z,
+                             s_rp_hi[i].anchor, s_rp_hi[i].flip_x, s_rp_hi[i].sx, s_rp_hi[i].sy,
+                             bright, s_rp_word5.alpha, 0xFFFFFFFFu);
+    }
+    for (int i = 0; i < s_rp_row5_n; i++)
+        sprite_rgba_flip(s_rp_row5[i].id, s_rp_row5[i].x + x_shift, s_rp_row5[i].y + s_rp_dy, s_rp_row5[i].z,
+                         s_rp_row5[i].anchor, s_rp_row5[i].flip_x, s_rp_row5[i].sx, s_rp_row5[i].sy,
+                         bright, s_rp_row5[i].alpha, 0xFFFFFFFFu);
+    sprite_rgba_flip(SAVES_SPRITE, s_rp_word5.x + x_shift, s_rp_word5.y + s_rp_dy, s_rp_word5.z,
+                     s_rp_word5.anchor, s_rp_word5.flip_x, s_rp_word5.sx, s_rp_word5.sy,
+                     bright, s_rp_word5.alpha, 0xFFFFFFFFu);
+    s_rp_emitting = 0;
+}
+#endif
+
 /* ---------- the page, each frame ---------- */
 
 int ngb_pause_tab_key(int *focus);   /* src/ingame_menu.c */
-void ngb_pause_tab_hold(void);
+int ngb_pause_page_key(int *focus, int page);   /* (the same for the pause menu's tabs, 1 Settings, 2 Exit: */
+int ngb_pause_tab_lr(void);          /* their keys as the game's pages'; 1: the pad given or taken by L or R) */
+int ngb_pause_tab_repeat(void);      /* 1 when the last returned key came from auto-repeat or mouse wheel */
+uint32_t ngb_tab_game_frames(void);  /* monotonic game-frame counter (for tab-arrival detection) */
+void ngb_tab_give_pad(void);         /* (up past a page's top: the pad back to the tabs) */
+void ngb_tab_pass_press(int dir);    /* (Left or Right on Exit: to the next tab, by the game, as its pages) */
 void ngb_menu_mark(void);            /* src/menu_mouse.c */
 #include "menu_mouse.h"
 
 /* A debugging option from the environment, read once (these are asked per sprite or per frame). */
-#define ENV_ONCE(name) (__extension__({ static const char *v_ = (const char *)1; \
-    if (v_ == (const char *)1) v_ = getenv(name); v_; }))
+
 
 
 /* K_ROW | the row the mouse is on (HIT_*: up to HIT_CTL + CTL_ROWS * 4, past a byte since the quick menu's
@@ -2162,47 +3350,54 @@ enum { K_UP = 1, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_CLEAR, K_ROW = 0x10000
 /* For the mouse (any thread): the row of the page at (x, y) in the menu's
  * 720x480, or -1; *zone -1 on the "<" half of its value, 1 on the ">"
  * half, 0 on its name. */
-static int s_focus, s_row = -1, s_cat;
+int s_focus;
+static int s_row = -1, s_cat;
 
 /* The page's rows for the mouse: 0-4 a row of the category, 64 + c the
  * strip's word c. */
 #define HIT_CAT 64
+#define HIT_MORE 100              /* + 0 the arrow plate above the list, + 1 below */
 #define HIT_CTL 128
 
 /* Controls' list at (x, y) in page units: HIT_CTL + row * 4 + the column (3 its name), or -1. */
-static int ctl_hit(float x, float y)
+static int ctl_hit(const CtlGeo *g, float x, float y)
 {
-    if (x < 0 || x >= PAGE_W || y < CTL_Y0 || y >= CTL_Y0 + CTL_SHOWN * ROW_H)
+    if (x < 0 || x >= PAGE_W || y < g->y0 || y >= g->y0 + CTL_SHOWN * g->row_h)
         return -1;
-    int r = s_ctl_top + (int)((y - CTL_Y0) / ROW_H), c = 3;
+    int r = s_ctl_top + (int)((y - g->y0) / g->row_h), c = 3;
     if (r >= CTL_ROWS)
         return -1;
-    if (r >= A_COUNT)
-        c = 0;                                        /* the camera rows, Default Controls: anywhere on it */
-    for (int i = 0; i < 3 && r < A_COUNT; i++)
-        if (fabsf(x - s_ctl_cx[i]) <= s_ctl_w[i] / 2)
+    if (!CTL_IS_BIND(r))
+        c = 0;                                        /* the settings, Default Controls: anywhere on it */
+    for (int i = 0; i < 3 && CTL_IS_BIND(r); i++)
+        if (fabsf(x - g->cx[i]) <= g->w[i] / 2)
             c = i;
     return HIT_CTL + r * 4 + c;
 }
 
 int ngb_pause_tab_hit(float x, float y, int *zone)
 {
-    x -= PAGE_X;
-    y -= PAGE_Y;
+    x = (x - PG_X) / PG_S;                             /* (the page's units: drawn larger, layout_*) */
+    y = (y - PG_Y) / PG_S;
     *zone = 0;
-    if (y >= STRIP_Y && y < STRIP_Y + STRIP_H) {
+    for (int k = 0; k < 2; k++)                        /* the arrow plates (s_more: their middles) */
+        if (s_more[k] > 0 && fabsf(y - s_more[k]) < MU(11) && fabsf(x - s_more_x) < MU(18))
+            return HIT_MORE + k;
+    if (y >= MY(STRIP_YM) && y < MY(STRIP_YM + 33)) {
         for (int c = 0; c < CATS; c++)
             if (x >= s_cat_x[c][0] && x < s_cat_x[c][1])
                 return HIT_CAT + c;
         return -1;
     }
     if (s_cat == CAT_CTL)
-        return ctl_hit(x, y);
-    if (x < 0 || x >= PAGE_W || y < ROW_Y0 || y >= ROW_Y0 + cat_count(s_cat) * SET_ROW_H)
+        return ctl_hit(&s_geo_pz, x, y);
+    int n = cat_count(s_cat), top = s_set_top[s_cat], shown = n - top < SET_SHOWN ? n - top : SET_SHOWN;
+    if (x < MX(L_X0) || x >= MX(SET_X1M + 24) || y < MY(L_Y0) || y >= MY(L_Y0) + shown * MU(L_PITCH))
         return -1;
-    if (x >= 262)
-        *zone = x < 350 ? -1 : 1;
-    return (int)((y - ROW_Y0) / SET_ROW_H);
+    int r = top + (int)((y - MY(L_Y0)) / MU(L_PITCH));
+    if (x >= MX(SET_VAL_XM - SET_VAL_W / 2 - 10) && r < n && !IS_ACTION(s_cat_rows[s_cat][r]))   /* (right of the names') */
+        *zone = x < MX(SET_VAL_XM) ? -1 : 1;
+    return r;
 }
 
 /* A key on Controls' list (row its row); strip: up from the first row and down
@@ -2216,9 +3411,9 @@ static int ctl_keys(int key, int *row, int strip)
             play_sound(1);
         }
         break;
-    case K_DOWN:
-        if (*row < CTL_ROWS - 1 || strip) {
-            *row = *row >= CTL_ROWS - 1 ? -1 : *row + 1;
+    case K_DOWN:                                       /* (not round to the top: the last row stays, as the game's) */
+        if (*row < CTL_ROWS - 1) {
+            (*row)++;
             play_sound(1);
         }
         break;
@@ -2234,13 +3429,20 @@ static int ctl_keys(int key, int *row, int strip)
             play_sound(1);
             break;
         }
-        if (ctl_swap_which(*row) >= 0) {
-            ngb_bind_swap_step(ctl_swap_which(*row), key == K_LEFT ? -1 : 1);
+        if (*row == CTL_RES) {
+            ngb_bind_step_prompt_high();
             play_sound(1);
             break;
         }
+        if (CTL_TOGGLE(*row)) {                        /* (an On/Off row: either way flips it, as on the other pages) */
+            ctl_toggle_flip(*row);
+            play_sound(1);
+            break;
+        }
+        if (!CTL_IS_BIND(*row))                        /* (Default Controls: no columns) */
+            break;
         int c = s_ctl_col + (key == K_LEFT ? -1 : 1);
-        if (c >= 0 && c <= 2 && !(c == 2 && *row < A_COUNT && ngb_bind_pad_fixed(*row))) {
+        if (c >= 0 && c <= 2 && !(c == 2 && CTL_IS_BIND(*row) && ngb_bind_pad_fixed(*row - CTL_BIND0))) {
             s_ctl_col = c;
             play_sound(1);
         }
@@ -2256,21 +3458,24 @@ static int ctl_keys(int key, int *row, int strip)
         } else if (*row == CTL_PROMPTS) {
             ngb_bind_step_prompts(1);
             play_sound(6);
-        } else if (ctl_swap_which(*row) >= 0) {
-            ngb_bind_swap_step(ctl_swap_which(*row), 1);
+        } else if (*row == CTL_RES) {
+            ngb_bind_step_prompt_high();
             play_sound(6);
+
         } else if (*row == CTL_DEF) {
             ngb_bind_defaults();
+            ngb_pc_set_setting(56, ngb_pc_setting_default(56));   /* (Mouse Aims the Bow: settings.ini's, not the bindings') */
+            ngb_pc_set_setting(59, ngb_pc_setting_default(59));   /* (Right Stick Aims the Bow, the same) */
             ngb_bind_set(0, 0, ngb_bind_get(0, 0));   /* saved */
             play_sound(6);
-        } else if (!(s_ctl_col == 2 && ngb_bind_pad_fixed(*row))) {
-            ngb_bind_capture_begin(*row, s_ctl_col);
+        } else if (CTL_IS_BIND(*row) && !(s_ctl_col == 2 && ngb_bind_pad_fixed(*row - CTL_BIND0))) {
+            ngb_bind_capture_begin(*row - CTL_BIND0, s_ctl_col);
             play_sound(1);
         }
         break;
     case K_CLEAR:
-        if (*row < A_COUNT && !(s_ctl_col == 2 && ngb_bind_pad_fixed(*row))) {
-            ngb_bind_set(*row, s_ctl_col, 0);
+        if (CTL_IS_BIND(*row) && !(s_ctl_col == 2 && ngb_bind_pad_fixed(*row - CTL_BIND0))) {
+            ngb_bind_set(*row - CTL_BIND0, s_ctl_col, 0);
             play_sound(3);
         }
         break;
@@ -2285,16 +3490,456 @@ static void ctl_mouse(int r, int *row)
     if (rr != *row || (c < 3 && c != s_ctl_col))
         play_sound(1);
     *row = rr;
-    if (c < 3 && !(c == 2 && ngb_bind_pad_fixed(rr)))
+    if (c < 3 && CTL_IS_BIND(rr) && !(c == 2 && ngb_bind_pad_fixed(rr - CTL_BIND0)))
         s_ctl_col = c;
+}
+
+/* A page's Default Settings (its settings as at the first start) or Cheats' Lock Cheats */
+static void page_action(int set)
+{
+    if (set == S_LOCKCHEATS) {
+        ngb_cheats_lock();
+        s_row = -1;                                   /* (Cheats gone from the strip: pt_draw moves on) */
+        return;
+    }
+    for (int i = 0; i < CAT_ROWS && s_cat_rows[s_cat][i] >= 0; i++) {
+        int w = s_cat_rows[s_cat][i];
+        if (!IS_ACTION(w))
+            ngb_pc_set_setting(w, ngb_pc_setting_default(w));
+    }
 }
 
 /* Each frame the tab is the chosen one (from the tab row's pass): the pad,
  * then the page. */
-static void pt_draw(void)
+/* ---------- the page coming in ----------
+ *
+ * As the game's pages, when their tab is chosen (measured on its Map and Info pages, at 60 frames a second): the new
+ * names on the rows at once, then each row off to the left, faster and faster (0.1 s), out of sight a moment
+ * (0.067 s), and back, slower and slower (0.2 s), each 0.03 s after the one above; the strip in from 300 to the
+ * left, slowing down, its words fading in (0.2 s). Another of the page's categories chosen (as the game's
+ * sub-pages): the rows' slide again, the strip left where it is. Drawn from the page as last drawn, its rows' bands moved, each frame
+ * until all are back. */
+#define AN_STEP 0.03
+#define AN_OUT 0.1
+#define AN_GONE 0.067
+#define AN_BACK 0.2
+#define AN_FAR 400.0f                 /* (the menu's units: past the screen's left) */
+#define AN_STRIP 0.2
+
+/* A row's way left of its place (page units) at t seconds since the page came in; -1 once over */
+static float an_row(int i, double t)
 {
+    double u = t - i * AN_STEP;
+    if (u < 0)
+        return 0;
+    if (u < AN_OUT)
+        return MU(AN_FAR) * (float)((u / AN_OUT) * (u / AN_OUT));
+    if (u < AN_OUT + AN_GONE)
+        return MU(AN_FAR);
+    if (u < AN_OUT + AN_GONE + AN_BACK) {
+        double v = 1 - (u - AN_OUT - AN_GONE) / AN_BACK;
+        return MU(AN_FAR) * (float)(v * v * v);
+    }
+    return -1;
+}
+
+/* The slide drawn as slices of the page's texture, each a sprite of its own at its place, not as a page drawn
+ * again each frame: a page changed each frame was hashed, made and sent to the GPU again by the renderer each
+ * frame, and frames were dropped. The strip without its words (s_strip_bare) is a small texture of its own. */
+
+#define SB_TH 128                     /* (the bare strip's band, then the rows its words are on) */
+/* The page's texture in tiles, each a texture of its own: only those whose texels changed are sent again (a page
+ * of 4 MB taken in again by the renderer at each move of the cursor cost it a frame), and the empty ones not drawn */
+/* (each tile's texture a texel wider all round than its part of the page, with its neighbours' texels there: filtered
+ *  at its edges as the whole page would be, the tiles meet without a seam or a shift) */
+
+static GuestTex s_pgt_tex[PGT_N];
+uint32_t s_pgt_entry[PGT_N];
+static uint8_t s_pgt_empty[PGT_N];
+static int s_pgt_ok = -1;
+static GuestTex s_sb_tex;
+uint32_t s_sb_entry, s_sl_defs;
+static unsigned s_sb_gen = ~0u;
+static int s_sb_ok, s_sb_w0, s_sb_wn;   /* made; its words' rows: the band's from w0, wn of them, after the bare strip */
+static struct {
+    uint32_t tex;                     /* its texture's number */
+    int tw, th, z;                    /* that texture's texels */
+    float X0, X1, Y0, Y1, DX, DY;     /* its texels in it, and where (page texels) */
+    float alpha, al, ar;              /* its alpha, and times al at its left, ar at its right */
+    float fx, fy, w, h;               /* (page_sprite: its place's fraction of a unit, its size in the menu's units) */
+} s_sl[SL_N];
+static int s_sl_n;
+
+static int sl_ready(void)
+{
+    if (!s_sl_defs)
+        s_sl_defs = xbox_HeapAlloc(SL_N * 0x18, 8);
+    return s_sl_defs != 0;
+}
+
+static int pgt_ready(void)
+{
+    if (s_pgt_ok >= 0)
+        return s_pgt_ok;
+    s_pgt_ok = 0;
+    for (int i = 0; i < PGT_N; i++) {                  /* (their textures made once they have something: page_upload) */
+        if (!(s_pgt_entry[i] = xbox_HeapAlloc(8, 8)))
+            return 0;
+        MEM32(s_pgt_entry[i]) = MEM32(s_pgt_entry[i] + 4) = 0;
+        s_pgt_empty[i] = 1;
+    }
+    return s_pgt_ok = 1;
+}
+
+/* The page drawn (draw_page, the Exit page's): to its tiles, those changed only (or whole, without them) */
+static void page_upload(const uint32_t *px)
+{
+    if (!pgt_ready() || !sl_ready()) {
+        upload(&s_tex[2], px);                         /* (Original: hd_follow) */
+        return;
+    }
+    static uint32_t *last[PGT_N], *tile;               /* (each s_hd times the tile's size) */
+    static uint8_t made[PGT_N];
+    static int hd_was = 1;
+    const int n = s_hd, W = PGT_W * n, H = PGT_H * n;
+    const size_t bytes = sizeof *px * W * H;
+    if (hd_was != n) {                                 /* (Menu Resolution changed: all of them again) */
+        hd_was = n;
+        free(tile);
+        tile = NULL;
+        for (int t = 0; t < PGT_N; t++) {
+            free(last[t]);
+            last[t] = NULL;
+            made[t] = 0;
+        }
+    }
+    if (!tile && !(tile = malloc(bytes)))
+        return;
+    for (int t = 0; t < PGT_N; t++) {
+        const int tx = t % PGT_C * PGT_SW - 1, ty = t / PGT_C * PGT_SH - 1;   /* (its texture's first texel's place) */
+        const int x0 = tx < 0 ? 0 : tx, x1 = tx + PGT_W > PAGE_TW ? PAGE_TW : tx + PGT_W;
+        memset(tile, 0, bytes);
+        for (int y = 0; y < H; y++) {
+            const int Y = ty * n + y;
+            if (Y >= 0 && Y < PX_TH)
+                memcpy(tile + y * W + (x0 - tx) * n, px + (size_t)Y * PX_TW + x0 * n, sizeof *px * (size_t)(x1 - x0) * n);
+        }
+        if (made[t] && !memcmp(tile, last[t], bytes))
+            continue;
+        if (!last[t] && !(last[t] = malloc(bytes)))
+            continue;
+        int empty = 1;
+        for (int i = 0; i < W * H && empty; i++)
+            empty = !(tile[i] >> 24);
+        memcpy(last[t], tile, bytes);
+        made[t] = 1;
+        s_pgt_empty[t] = 1;
+        /* (a tile's texture made only once it has something: the page's lower part, under the screen's foot, never
+         *  has, and the contiguous memory is short) */
+        if (!s_pgt_tex[t].hdr) {
+            if (empty)
+                continue;
+            if (!make_texture(&s_pgt_tex[t], PGT_W, PGT_H, 0x2A)) {
+                static int told;
+                if (!told++)
+                    fprintf(stderr, "[SETTINGS] no memory for a part of the page's texture: it is left out\n");
+                continue;
+            }
+            MEM32(s_pgt_entry[t]) = MEM32(s_pgt_entry[t] + 4) = s_pgt_tex[t].hdr;
+        }
+        s_pgt_empty[t] = (uint8_t)empty;
+        if (!empty)
+            upload_page(&s_pgt_tex[t], last[t]);
+        else if (n == 1)                               /* (a large picture left from High: not drawn, its memory back) */
+            ngb_texture_hd(s_pgt_tex[t].data, 0, NULL, 0, 0);
+    }
+}
+
+/* The bare strip's texture, rows of it, made again when the page was drawn again */
+static int sb_ready(int rows)
+{
+    if (rows <= 0 || rows >= SB_TH || rows > AN_STRIP_MAX_H)
+        return 0;
+    if (!s_sb_tex.hdr && !make_texture(&s_sb_tex, PAGE_TW, SB_TH, 0x2A))
+        return 0;
+    if (!s_sb_entry) {
+        s_sb_entry = xbox_HeapAlloc(8, 8);
+        if (!s_sb_entry)
+            return 0;
+        MEM32(s_sb_entry) = s_sb_tex.hdr;
+        MEM32(s_sb_entry + 4) = s_sb_tex.hdr;
+    }
+    if (s_sb_gen != s_strip_bare_gen) {
+        /* the strip without its words at the top; under it, a row left empty (filtered, the two did not bleed
+         * into each other), the rows its words are on alone (the page's texels where they differ from it) */
+        static uint32_t px[PX_MAX_W * SB_TH * HD_MAX];
+        const int n = s_hd;
+        memset(px, 0, sizeof *px * PX_TW * SB_TH * n);
+        memcpy(px, s_strip_bare, sizeof *px * PX_TW * (size_t)rows * n);
+        const int y0 = AN_STRIP_Y0 > 0 ? AN_STRIP_Y0 : 0;
+        int w0 = rows, w1 = 0;
+        for (int y = 0; y < rows && s_anim_src.px; y++)
+            if (memcmp(s_anim_src.px + (size_t)(y0 + y) * n * PX_TW, s_strip_bare + (size_t)y * n * PX_TW, sizeof *px * PX_TW * n)) {
+                w0 = y < w0 ? y : w0;
+                w1 = y + 1;
+            }
+        s_sb_w0 = w0;
+        s_sb_wn = w1 > w0 ? w1 - w0 : 0;
+        s_sb_ok = rows + 1 + s_sb_wn <= SB_TH;
+        for (int y = 0; y < s_sb_wn * n && s_sb_ok; y++)
+            for (int x = 0; x < PX_TW; x++) {
+                const uint32_t f = s_anim_src.px[(size_t)((y0 + w0) * n + y) * PX_TW + x];
+                const uint32_t b = s_strip_bare[(size_t)(w0 * n + y) * PX_TW + x];
+                px[(size_t)((rows + 1) * n + y) * PX_TW + x] = f != b ? f : 0;
+            }
+        if (s_sb_ok)
+            upload_page(&s_sb_tex, px);
+        s_sb_gen = s_strip_bare_gen;
+    }
+    return s_sb_ok;
+}
+
+static void sl_put(uint32_t tex, int tw, int th, float X0, float X1, float Y0, float Y1, float DX, float DY,
+                   float alpha, float al, float ar, int z)
+{
+    if (X1 <= X0 || Y1 <= Y0 || s_sl_n >= SL_N)
+        return;
+    s_sl[s_sl_n].tex = tex;
+    s_sl[s_sl_n].tw = tw;
+    s_sl[s_sl_n].th = th;
+    s_sl[s_sl_n].z = z;
+    s_sl[s_sl_n].X0 = X0;
+    s_sl[s_sl_n].X1 = X1;
+    s_sl[s_sl_n].Y0 = Y0;
+    s_sl[s_sl_n].Y1 = Y1;
+    s_sl[s_sl_n].DX = DX;
+    s_sl[s_sl_n].DY = DY;
+    s_sl[s_sl_n].alpha = alpha;
+    s_sl[s_sl_n].al = al;
+    s_sl[s_sl_n].ar = ar;
+    s_sl_n++;
+}
+
+/* A part of the page (its texels X0-X1, Y0-Y1) drawn at (DX, DY) (page texels), or of the bare strip's: split over the
+ * tiles it lies on, the empty ones left out */
+static void sl_add(int bare, float X0, float X1, float Y0, float Y1, float DX, float DY, float alpha, float al,
+                   float ar, int z)
+{
+    if (X1 <= X0 || Y1 <= Y0)
+        return;
+    if (bare) {
+        sl_put(SB_TEX, PAGE_TW, SB_TH, X0, X1, Y0, Y1, DX, DY, alpha, al, ar, z);
+        return;
+    }
+    if (!pgt_ready()) {
+        sl_put(PT_TEX + 2, PAGE_TW, PAGE_TH, X0, X1, Y0, Y1, DX, DY, alpha, al, ar, z);
+        return;
+    }
+    for (int r = (int)(Y0 / PGT_SH); r < PGT_R && r * PGT_SH < Y1; r++)
+        for (int c = (int)(X0 / PGT_SW); c < PGT_C && c * PGT_SW < X1; c++) {
+            const int t = r * PGT_C + c;
+            if (s_pgt_empty[t])
+                continue;
+            const float x0 = fmaxf(X0, (float)(c * PGT_SW)), x1 = fminf(X1, (float)((c + 1) * PGT_SW));
+            const float y0 = fmaxf(Y0, (float)(r * PGT_SH)), y1 = fminf(Y1, (float)((r + 1) * PGT_SH));
+            if (x1 <= x0 || y1 <= y0)
+                continue;
+            const float tl = al + (ar - al) * (x0 - X0) / (X1 - X0), tr = al + (ar - al) * (x1 - X0) / (X1 - X0);
+            const float ox = (float)(c * PGT_SW - 1), oy = (float)(r * PGT_SH - 1);   /* (its texture's origin) */
+            sl_put(PGT_TEX + t, PGT_W, PGT_H, x0 - ox, x1 - ox, y0 - oy, y1 - oy, DX + (x0 - X0), DY + (y0 - Y0), alpha,
+                   tl, tr, z);
+        }
+}
+
+/* A slice's corners as the game made them (sub_002216B0): moved by its place's fraction, its alpha ramped */
+void sl_verts(int i, uint32_t verts)
+{
+    float x0 = MEMF(verts), x1 = x0, y0 = MEMF(verts + 4), y1 = y0;
+    for (int v = 1; v < 4; v++) {
+        const float x = MEMF(verts + v * 28), y = MEMF(verts + v * 28 + 4);
+        x0 = fminf(x0, x);
+        x1 = fmaxf(x1, x);
+        y0 = fminf(y0, y);
+        y1 = fmaxf(y1, y);
+    }
+    const float sx = s_sl[i].w > 0 ? (x1 - x0) / s_sl[i].w : 0, sy = s_sl[i].h > 0 ? (y1 - y0) / s_sl[i].h : 0;
+    const int ramp = s_sl[i].al != 1 || s_sl[i].ar != 1;
+    for (int v = 0; v < 4; v++) {
+        const uint32_t q = verts + v * 28;
+        if (ramp) {
+            const float t = x1 > x0 ? (MEMF(q) - x0) / (x1 - x0) : 1;
+            const float m = s_sl[i].al + (s_sl[i].ar - s_sl[i].al) * t;
+            const uint32_t c = MEM32(q + 16);
+            MEM32(q + 16) = (uint32_t)lroundf((c >> 24) * m) << 24 | (c & 0xFFFFFF);
+        }
+        MEMF(q) += s_sl[i].fx * sx;
+        MEMF(q + 4) += s_sl[i].fy * sy;
+    }
+}
+
+/* Each frame a page is up (page: 0 Settings, 1 Exit; cat its category): its slide in, after the pause menu's
+ * other tabs (or none), or its rows' at another category; returns 1 while it goes on (the page's texture is then
+ * the moved one) */
+/* Each row's way out to the left while the rows slide (page units; s_an_rows of them, 0 when still): for the
+ * chosen row's blue, a sprite of its own, to go with its row */
+static float s_an_dx[16];
+static int s_an_rows;
+/* The strip's way out to the left while it slides in (page units) and its words' fade: for the chosen category's
+ * name, a sprite of its own over it (the page come in by L or R with the pad, its name chosen at once) */
+static float s_an_sdx, s_an_sa = 1;
+
+static int page_anim(int page, int cat)
+{
+    static uint32_t last_frame;
+    static int last_page = -1, last_cat = -1, on, strip;
+    static double t0;
+    const uint64_t now = SDL_GetTicks64();
+    const uint32_t gf = ngb_tab_game_frames();
+    if (last_page < 0 || gf - last_frame >= 2 || page != last_page) {   /* (not drawn just before: the tab just chosen) */
+        t0 = now / 1000.0;
+        on = 1;
+        strip = (last_page < 0 || page != last_page || s_anim_src.chosen < 0);
+    } else if (cat != last_cat) {                      /* (another category: the rows only) */
+        t0 = now / 1000.0;
+        on = 1;
+        strip = 0;
+    }
+    last_frame = gf;
+    last_page = page;
+    last_cat = cat;
+    s_an_rows = 0;
+    s_an_sdx = 0;
+    s_an_sa = 1;
+    s_sl_n = 0;
+    if (!on || !s_anim_src.px)
+        return 0;
+    const double t = now / 1000.0 - t0;
+    const float k = (float)PAGE_TW / PAGE_W;
+    int going = 0;
+    float dx[16];
+    for (int i = 0; i < s_anim_src.rows && i < 16; i++) {
+        dx[i] = an_row(i, t);
+        going |= dx[i] >= 0;
+    }
+    const float sv = s_anim_src.strip && strip ? (float)(t / AN_STRIP) : 1;
+    going |= sv < 1;
+    if (!going) {                                      /* (over: the page as it is) */
+        on = 0;
+        return 0;
+    }
+    const int XE = (int)(s_anim_src.x1 * k) < PAGE_TW ? (int)(s_anim_src.x1 * k) : PAGE_TW;
+    const int SY0 = AN_STRIP_Y0 > 0 ? AN_STRIP_Y0 : 0, SY1 = AN_STRIP_Y1;
+    /* the strip: in from the left, its words fading in over it (the strip without them under, then with them at
+     * their alpha), and faded at the page's left as the page has it (a t * t ramp, in four straight pieces) */
+    if (sv < 1 && sb_ready(SY1 - SY0)) {
+        const float w = 1 - (sv < 0 ? 0 : sv), a = 0.08f + 0.92f * (1 - w);
+        const int d = (int)lroundf(MU(300) * w * w * k);
+        s_an_sdx = d / k;
+        s_an_sa = a;
+        const float F1 = fminf(MX(STRIP_X0M + 56) * k, (float)(PAGE_TW - d));
+        for (int layer = 0; layer < 2; layer++) {     /* the strip without its words, then its words alone */
+            const float sy0 = layer ? SY1 - SY0 + 1 : 0, sy1 = sy0 + (layer ? s_sb_wn : SY1 - SY0);
+            const float dy = (float)(SY0 + (layer ? s_sb_w0 : 0));
+            const float al = layer ? a : 1.0f;
+            const int z = layer ? 0x1CD : 0x1CC;
+            for (int q = 0; q < 4; q++) {
+                const float t0 = q / 4.0f, t1 = (q + 1) / 4.0f;
+                sl_add(1, d + F1 * t0, d + F1 * t1, sy0, sy1, F1 * t0, dy, al, t0 * t0, t1 * t1, z);
+            }
+            sl_add(1, d + F1, (float)PAGE_TW, sy0, sy1, F1, dy, al, 1, 1, z);
+        }
+    } else
+        sl_add(0, 0, PAGE_TW, (float)SY0, (float)SY1, 0, (float)SY0, 1, 1, 1, 0x1CC);
+    sl_add(0, 0, PAGE_TW, 0, (float)SY0, 0, 0, 1, 1, 1, 0x1CC);
+    /* the rows: each its band moved left (its part left of XE: past it, the description, left where it is), and
+     * what lies between them where it is */
+    const int ch = s_anim_src.chosen;
+    float below = (float)SY1, first = -1;
+    for (int i = 0; i < s_anim_src.rows && i < 16; i++) {
+        const float y = MY(L_Y0) + i * MU(L_PITCH);
+        /* (selected plate spans [0.6, 33.0]; neighbours shift -3 above / +1 below, so bands never overlap) */
+        const float y0 = i == ch ? y + MU(0.4f)
+                       : (ch >= 0 && i < ch) ? y + MU(0.5f)
+                       : (ch >= 0 && i == ch + 1) ? y + MU(3.5f) : y + MU(1.0f);
+        const float y1 = i == ch ? y + MU(33.4f)
+                       : (ch >= 0 && i == ch - 1) ? y + MU(30.4f) : y + MU(L_PITCH + 1.0f);
+        float Y0 = (float)(int)(y0 * k), Y1 = fminf((float)(int)(y1 * k), (float)PAGE_TH);
+        if (Y0 < below)
+            Y0 = below;
+        if (Y1 <= Y0)
+            continue;
+        if (first < 0) {
+            first = Y0;
+            sl_add(0, 0, PAGE_TW, below, Y0, 0, below, 1, 1, 1, 0x1CC);
+        } else
+            sl_add(0, 0, (float)XE, below, Y0, 0, below, 1, 1, 1, 0x1CC);
+        const int d = dx[i] > 0 ? (int)lroundf(dx[i] * k) : 0;
+        sl_add(0, (float)d, (float)XE, Y0, Y1, 0, Y0, 1, 1, 1, 0x1CC);
+        below = Y1;
+    }
+    if (first >= 0)
+        sl_add(0, (float)XE, PAGE_TW, first, below, (float)XE, first, 1, 1, 1, 0x1CC);
+    sl_add(0, 0, PAGE_TW, below, PAGE_TH, 0, below, 1, 1, 1, 0x1CC);
+    for (int i = 0; i < s_anim_src.rows && i < 16; i++)
+        s_an_dx[i] = dx[i] > 0 ? dx[i] : 0;
+    s_an_rows = s_anim_src.rows < 16 ? s_anim_src.rows : 16;
+    return 1;
+}
+
+/* The page: whole (its tiles), or while it slides in, its slices (page_anim) */
+static void page_sprite(void)
+{
+    if (!sl_ready() || (!s_sl_n && !pgt_ready())) {
+        sprite(PT_SPRITE + 2, PG_X, PG_Y, 0x1CC, 0, PG_S, PG_S, 1.0f, 1.0f);
+        return;
+    }
+    if (!s_sl_n)                                       /* (still: the whole page, from its tiles) */
+        sl_add(0, 0, PAGE_TW, 0, PAGE_TH, 0, 0, 1, 1, 1, 0x1CC);
+    const float k = (float)PAGE_TW / PAGE_W, sc = PG_S / k;
+    for (int i = 0; i < s_sl_n; i++) {
+        const uint32_t d = s_sl_defs + i * 0x18;
+        const float tw = (float)s_sl[i].tw, th = (float)s_sl[i].th;
+        MEMF(d) = s_sl[i].X0 / tw;
+        MEMF(d + 4) = s_sl[i].Y0 / th;
+        MEMF(d + 8) = s_sl[i].X1 / tw;
+        MEMF(d + 12) = s_sl[i].Y1 / th;
+        MEM32(d + 0x10) = s_sl[i].tex;
+        MEM16(d + 0x14) = (uint16_t)s_sl[i].tw;        /* (its texture's size: the drawn size its texels' at sc) */
+        MEM16(d + 0x16) = (uint16_t)s_sl[i].th;
+        const float mx = PG_X + s_sl[i].DX / k * PG_S, my = PG_Y + s_sl[i].DY / k * PG_S;
+        const int xi = (int)floorf(mx), yi = (int)floorf(my);
+        s_sl[i].fx = mx - xi;                          /* (the sprite's place is whole units: the rest added to */
+        s_sl[i].fy = my - yi;                          /*  its corners, sl_verts, or the slices had seams) */
+        s_sl[i].w = (s_sl[i].X1 - s_sl[i].X0) * sc;    /* (its size as drawn: for sl_verts, before it is drawn) */
+        s_sl[i].h = (s_sl[i].Y1 - s_sl[i].Y0) * sc;
+        sprite(SL_SPRITE + i, xi, yi, s_sl[i].z, 0, sc, sc, 1.0f, s_sl[i].alpha);
+    }
+    s_sl_n = 0;
+}
+
+/* Menu Resolution (setting 67), as it is set: the page drawn again when it, or at High the texture pack, changes */
+static void hd_follow(void)
+{
+    static int was = -1;
+    const int hd = ngb_pc_setting(S_MENURES) && pgt_ready() && sl_ready() ? HD_MAX : 1;
+    const int now = hd << 1 | (hd > 1 && pgraph_vk_texpack_enabled());
+    if (now == was)
+        return;
+    was = now;
+    s_hd = hd;
+    s_drawn.page = -1;
+}
+
+void pt_draw(void)
+{
+    hd_follow();
+    if (!cat_shown(s_cat)) {   /* (on Cheats, now locked: the next one) */
+        s_cat = CAT_CHEAT + 1;
+        s_row = -1;
+    }
     int was = s_focus, vals[S_COUNT], n = cat_count(s_cat);
-    int key = ngb_pause_tab_key(&s_focus);
+    int key = ngb_pause_page_key(&s_focus, 1);
+    const int lr = ngb_pause_tab_lr();
     if (key == K_CLEAR && !(s_cat == CAT_CTL && s_row >= 0))
         key = K_OK;                                   /* X chooses, as in the game's menus (#111); in Controls' list it clears */
     if (ngb_bind_capturing()) {                       /* waiting for the key to bind: nothing else */
@@ -2304,7 +3949,23 @@ static void pt_draw(void)
     }
     if (key & K_ROW) {                                /* the mouse on a row or a category */
         int r = key & 0xFFFF;
-        if (r >= HIT_CTL && s_cat == CAT_CTL) {      /* a cell of Controls' list */
+        if (r == HIT_MORE || r == HIT_MORE + 1) {    /* an arrow plate: the row past the shown ones */
+            int down = r == HIT_MORE + 1;
+            if (s_cat == CAT_CTL) {
+                int to = down ? s_ctl_top + CTL_SHOWN : s_ctl_top - 1;
+                if (to >= 0 && to < CTL_ROWS) {
+                    s_row = to;
+                    ctl_scroll(s_row);
+                    play_sound(1);
+                }
+            } else {
+                int to = down ? s_set_top[s_cat] + SET_SHOWN : s_set_top[s_cat] - 1;
+                if (to >= 0 && to < n) {
+                    s_row = to;
+                    play_sound(1);
+                }
+            }
+        } else if (r >= HIT_CTL && s_cat == CAT_CTL) {      /* a cell of Controls' list */
             ctl_mouse(r, &s_row);
         } else if (r >= HIT_CAT && r < HIT_CAT + CATS) {
             if (s_row >= 0 || r - HIT_CAT != s_cat) {
@@ -2318,45 +3979,42 @@ static void pt_draw(void)
         }
         key = 0;
     }
-    if (key == K_BACK && s_cat == CAT_UNL) {         /* Unlocks: back to Cheats, on its row */
-        ngb_pause_tab_hold();
-        s_focus = 1;
-        s_cat = CAT_CHEAT;
-        for (s_row = 0; s_cat_rows[CAT_CHEAT][s_row] != S_UNLOCKS; s_row++)
-            ;
+
+    if (key == K_BACK && was && !s_focus && s_row >= 0) {   /* B in a category: back to its name on the strip, the */
+        s_focus = 1;                                  /* pad kept (from the strip, B goes to the tabs as before) */
+        ngb_tab_take_pad();
+        s_row = -1;
         play_sound(3);
         key = 0;
     }
-    /* (not Controls': its rows outnumber the table's -- read past it, a row of its list could come out as
-     * the Unlocks row, and A on Invert Camera X opened Unlocks instead, #129) */
-    if ((key == K_OK || key == K_RIGHT || key == K_LEFT) && s_cat != CAT_CTL && s_row >= 0 && s_row < n &&
-        s_cat_rows[s_cat][s_row] == S_UNLOCKS) {     /* Cheats' Unlocks row: its page */
-        if (key != K_LEFT) {
-            s_cat = CAT_UNL;
-            s_row = 0;
-            play_sound(6);
-        }
-        key = 0;
-    }
     if (s_focus && !was)
-        s_row = -1;                                   /* in: on the strip */
+        s_row = -1;                                   /* in: on the strip, the categories chosen from there */
     if (s_cat == CAT_CTL && s_row >= 0 && key)
         key = ctl_keys(key, &s_row, 1);
     if (s_cat == CAT_CTL) {
-        if (s_row >= 0 && s_row < A_COUNT && s_ctl_col == 2 && ngb_bind_pad_fixed(s_row))
+        if (CTL_IS_BIND(s_row) && s_ctl_col == 2 && ngb_bind_pad_fixed(s_row - CTL_BIND0))
             s_ctl_col = 1;                            /* a stick's: not the controller's to change */
         ctl_scroll(s_row);
         if (s_row < 0)
             s_ctl_top = 0;
     }
     switch (key) {
-    case K_UP:
-        s_row = s_row < 0 ? n - 1 : s_row - 1;
+    case K_UP:                                        /* up past the strip: to the tabs, as the game's pages (no wrap) */
+        if (s_row < 0) {
+            if (!ngb_pause_tab_repeat()) {
+                s_focus = 0;
+                ngb_tab_give_pad();
+            }
+            break;
+        }
+        s_row--;
         play_sound(1);
         break;
     case K_DOWN:
-        s_row = s_row >= n - 1 ? -1 : s_row + 1;
-        play_sound(1);
+        if (s_row < n - 1) {
+            s_row++;
+            play_sound(1);
+        }
         break;
     case K_LEFT:
     case K_RIGHT:
@@ -2364,29 +4022,51 @@ static void pt_draw(void)
         if (s_row < 0 && key == K_OK) {
             s_row = 0;                                /* into the category */
         } else if (s_row < 0) {
-            s_cat = (s_cat + (key == K_LEFT ? CATS - 1 : 1)) % CATS;
+            do
+                s_cat = (s_cat + (key == K_LEFT ? CATS - 1 : 1)) % CATS;
+            while (!cat_shown(s_cat));                /* (past Cheats while they are locked) */
+        } else if (IS_ACTION(s_cat_rows[s_cat][s_row])) {   /* A only: never on Left / Right */
+            if (key != K_OK)
+                break;
+            page_action(s_cat_rows[s_cat][s_row]);
+            play_sound(6);
+            break;
         } else {
             change(s_cat_rows[s_cat][s_row], key == K_LEFT ? -1 : 1);
         }
         play_sound(1);
         break;
     }
-    if (s_row < 0 && s_cat == CAT_UNL)
-        s_cat = CAT_CHEAT;                            /* up out of Unlocks: the strip, on Cheats */
-    if (s_focus != was)
-        play_sound(s_focus ? 6 : 3);                  /* in, as a tab's page; back */
+    if (s_focus != was && !lr)
+        play_sound(s_focus ? 6 : 3);                  /* in, as a tab's page; back (not by L or R: the tabs' own) */
+    {   /* the volumes saved once left: their row, or the page */
+        static int vrow = -2, vcat = -1;
+        if (!s_focus || s_row != vrow || s_cat != vcat)
+            volume_flush();
+        vrow = s_focus ? s_row : -2;
+        vcat = s_cat;
+    }
     for (int i = 0; i < S_COUNT; i++)
         vals[i] = ngb_pc_setting(i);
     /* what is drawn, each part in bits of its own (the list's top, past 15 since the quick menu's actions,
      * ran into the column's: a scroll could leave the page as it was) */
     int shown = (s_cat & 7) << 28 | ((s_row + 1) & 0xFF) << 20 | (s_ctl_col & 3) << 18 |
-                (s_cat == CAT_CTL ? s_ctl_top & 0x3F : 0) << 12;
+                (s_cat == CAT_CTL ? s_ctl_top & 0x3F : 0) << 12 | (int)((unsigned)cat_shown(CAT_CHEAT) << 31);
     if (s_cat == CAT_CTL)                             /* and the bindings, and waiting for one, and the pad's set */
-        shown ^= (int)(ngb_bind_generation() & 0x7FF) << 1 ^ ngb_bind_capturing() ^ ngb_pad_set_pad() << 25;
+        shown ^= (int)(pic_gen() & 0x7FF) << 1 ^ ngb_bind_capturing() ^ ngb_pad_set_pad() << 25;
+    static int ready_drawn = -1;                       /* (the game's pieces readable since: drawn again with them) */
+    const int ready = plate_kind() | (piece(0x186) && piece(0x187)) << 1 | (piece(0x1F1) != NULL) << 2;
+    if (ready != ready_drawn) {
+        ready_drawn = ready;
+        s_drawn.page = -1;
+    }
     if (s_drawn.page != 0 || s_focus != s_drawn.focused || shown != s_drawn.row ||
         memcmp(vals, s_drawn.vals, sizeof vals) || s_drawn.zh != ngb_zh_on()) {
         s_drawn.zh = ngb_zh_on();
+        const Uint64 t0 = SDL_GetPerformanceCounter();
         draw_page(s_focus, s_cat, s_row);
+        if (getenv("NGB_PAGE_LOG"))                    /* NGB_PAGE_LOG=1: how long each drawing of the page took */
+            fprintf(stderr, "[PAGE] %dx, %.1f ms\n", s_hd, (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency());
         if (s_cat == CAT_CTL && getenv("NGB_CTL_LOG"))   /* NGB_CTL_LOG=1: the Controls list as drawn */
             fprintf(stderr, "[CTL] row %d col %d top %d\n", s_row, s_ctl_col, s_ctl_top);
         s_drawn.page = 0;
@@ -2394,13 +4074,15 @@ static void pt_draw(void)
         s_drawn.row = shown;
         memcpy(s_drawn.vals, vals, sizeof vals);
     }
-    sprite(PT_SPRITE + 2, PAGE_X, PAGE_Y, 0x1CC, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+    page_anim(0, s_cat);
+    sel_glow(s_focus);                                 /* (the rows' blue moving with its row) */
+    page_sprite();
 }
 
 /* ---------- Are you sure? ---------- */
 
 /* A question and Yes / No in a box in the menus' colours, over the pause
- * menu (Exit's page) or the main menu (EXIT TO DESKTOP): the pad its, A or
+ * menu (Exit's page) or the main menu (EXIT GAME): the pad its, A or
  * left/right to choose, B for No (src/ingame_menu.c's pad for the tab). */
 void ngb_tab_take_pad(void);          /* src/ingame_menu.c */
 void ngb_tab_give_pad(void);
@@ -2414,6 +4096,7 @@ void ngb_pause_resume(void);
 #define DLG_TH 256
 static GuestTex s_dlg_tex;
 static int s_dlg_open, s_dlg_sel, s_dlg_focus, s_dlg_drawn = -1, s_dlg_back;
+static int s_dlg_z = 0x1CC;           /* its depth: over the pause menu; over the Options menu's plates (0x1F8) there */
 static const char *s_dlg_q;
 
 static void dlg_fill(uint32_t *px, float x, float y, float w, float h, uint32_t rgb, float a)
@@ -2520,6 +4203,7 @@ static int ngb_confirm_open(const char *q, int pad_taken)
     if (!dlg_ready())
         return 0;
     s_dlg_q = q;
+    s_dlg_z = 0x1CC;
     s_dlg_sel = 1;
     s_dlg_open = 1;
     s_dlg_drawn = -1;
@@ -2572,7 +4256,7 @@ static int ngb_confirm_tick(void)
         dlg_draw();
         s_dlg_drawn = s_dlg_sel;
     }
-    sprite(DLG_SPRITE, 360 - DLG_W / 2, 240 - DLG_H / 2, 0x1CC, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+    sprite(DLG_SPRITE, 360 - DLG_W / 2, 240 - DLG_H / 2, s_dlg_z, 0, 1.0f, 1.0f, 1.0f, 1.0f);
     return -1;
 }
 
@@ -2585,15 +4269,11 @@ int ngb_confirm_is_open(void) { return s_dlg_open; }
  * the game's own Button Settings, which knows only the controller and shows
  * the menus' keys. It has the pad while open (as a tab's page); B (Esc, a
  * right click) closes it and the menu goes back from the page under it. */
-#define OV_SPRITE (PT_SPRITE + 11)
-#define OV_TEX    (PT_TEX + 11)
-#define OV_X 62                       /* in the menu's 720x480: over the page */
-#define OV_Y 86
-#define OV_H 270                      /* of PAGE_H drawn */
-#define OV_S 1.16f                    /* drawn larger */
+
 static GuestTex s_ov_tex;
-static uint32_t s_ov_entry, s_ov_def;
-static int s_ov_open, s_ov_focus, s_ov_row, s_ov_drawn = -1;
+uint32_t s_ov_entry, s_ov_def;
+int s_ov_open;
+static int s_ov_focus, s_ov_row, s_ov_drawn = -1;
 void ngb_tab_give_pad_back(void);     /* src/ingame_menu.c */
 
 static int ov_ready(void)
@@ -2620,7 +4300,10 @@ static void ov_draw(void)
 {
     static uint32_t px[PAGE_TW * PAGE_TH];
     static uint8_t m[PAGE_TW * PAGE_TH];
+    const int hd = s_hd;                               /* (the pause menu's own: this one as it was) */
+    s_hd = 1;                                          /* (before anything is sized by it) */
     memset(px, 0, sizeof px);
+    memset(m, 0, sizeof m);                            /* (page_text clears only each line's box) */
     int game = s_game_font;
     s_game_font = game_font_ready();
     for (int y = 0; y < OV_H; y++) {                   /* the panel, as the Are you sure? box */
@@ -2633,12 +4316,15 @@ static void ov_draw(void)
         page_fill(px, (float)x, OV_H - 3.5f, 1, 1.5f, 0xA08A48, a, a);
     }
     page_text(px, m, "Controls", 14, 28, 22, 0xC8C4FF, 0);
+    s_plates_options = 1;
     draw_controls(px, m, 1, s_ov_row);
+    s_plates_options = 0;
     s_game_font = game;
+    s_hd = hd;
     upload(&s_ov_tex, px);
 }
 
-int ngb_controls_hit(float x, float y) { return ctl_hit((x - OV_X) / OV_S, (y - OV_Y) / OV_S); }
+int ngb_controls_hit(float x, float y) { return ctl_hit(&s_geo_ov, (x - OV_X) / OV_S, (y - OV_Y) / OV_S); }
 
 /* Each frame of the Options menu (src/pc_menu.c's description picker): want
  * while the page that opens the panel is the one up. */
@@ -2680,7 +4366,7 @@ void ngb_controls_panel_tick(int want)
     }
     if (key)
         ctl_keys(key, &s_ov_row, 0);
-    if (s_ov_row < A_COUNT && s_ctl_col == 2 && ngb_bind_pad_fixed(s_ov_row))
+    if (CTL_IS_BIND(s_ov_row) && s_ctl_col == 2 && ngb_bind_pad_fixed(s_ov_row - CTL_BIND0))
         s_ctl_col = 1;
     ctl_scroll(s_ov_row);
     if (!s_ov_focus) {                                 /* B: closed, and the menu goes back */
@@ -2691,7 +4377,9 @@ void ngb_controls_panel_tick(int want)
         return;
     }
     int shown = ((s_ov_row + 1) & 0xFF) << 20 | (s_ctl_col & 3) << 18 | (s_ctl_top & 0x3F) << 12;   /* as the tab's */
-    shown ^= (int)(ngb_bind_generation() & 0x7FF) << 1 ^ ngb_bind_capturing() ^ ngb_pad_set_pad() << 25;
+    shown ^= (int)(pic_gen() & 0x7FF) << 1 ^ ngb_bind_capturing() ^ ngb_pad_set_pad() << 25;
+    /* and the two rows that are settings.ini's, not the bindings' (they flipped with the row still reading as before) */
+    shown ^= (int)((unsigned)(ngb_pc_setting(56) != 0) << 29 | (unsigned)(ngb_pc_setting(59) != 0) << 30);
     if (shown != s_ov_drawn) {
         ov_draw();
         s_ov_drawn = shown;
@@ -2700,6 +4388,260 @@ void ngb_controls_panel_tick(int want)
 }
 
 int ngb_controls_panel_open(void) { return s_ov_open > 0; }
+
+/* ---------- RECOMP SETTINGS' scroll marks ----------
+ *
+ * A page with more rows than it shows (src/pc_menu.c, pc_scroll_window): a small triangle over its first row shown
+ * while rows are above it, and under its last while rows are below, in the silver of the game's own arrows (the
+ * Costume Selection's), over a dark edge as the menu's letters have. One texture, the up one in its top half. */
+
+#define SM_W 28                       /* in the menu's 720x480 */
+#define SM_H 13
+#define SM_TW 64                      /* their textures */
+#define SM_TH 32
+static GuestTex s_sm_tex[2];
+static volatile uint64_t s_sm_ms;     /* when the marks were last drawn, and where (the menu's units) */
+static volatile float s_sm_at[2], s_sm_cx;
+uint32_t s_sm_entry[2], s_sm_def[2];
+
+/* How much of the texel (x, y) of a half (64 x 32, the tip at the top) the triangle covers, grown by g texels */
+static float sm_cover(int x, int y, float g)
+{
+    int in = 0;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) {
+            float px_ = x + (i + 0.5f) / 4, py_ = y + (j + 0.5f) / 4;
+            float t = (py_ - 6) / 20;                 /* 0 the tip, 1 the base */
+            float half = 26 * t;                      /* the half width there */
+            if (py_ >= 6 - g && py_ <= 26 + g && fabsf(px_ - 32) <= half + g * 1.4f)
+                in++;
+        }
+    return in / 16.0f;
+}
+
+static int sm_ready(void)
+{
+    if (s_sm_def[0])
+        return 1;
+    for (int k = 0; k < 2; k++)
+        if (!s_sm_tex[k].hdr && !make_texture(&s_sm_tex[k], SM_TW, SM_TH, 0x2A))
+            return 0;
+    static uint32_t px[2][SM_TW * SM_TH];
+    for (int y = 0; y < SM_TH; y++)
+        for (int x = 0; x < SM_TW; x++) {
+            float a = sm_cover(x, y, 0), edge = sm_cover(x, y, 3.0f) * 0.75f;
+            uint32_t rgb = mix(0xF2F2F2, 0x9C9C9C, fminf(fmaxf((y - 6) / 20.0f, 0), 1)) & 0xFFFFFF;   /* lighter at the tip */
+            float oa = a + edge * (1 - a);
+            uint32_t c = (uint32_t)lroundf(oa * 255) << 24 | (mix(0, rgb, oa > 0 ? a / oa : 0) & 0xFFFFFF);
+            px[0][y * SM_TW + x] = c;                       /* the up one */
+            px[1][(SM_TH - 1 - y) * SM_TW + x] = c;         /* the down one, turned over */
+        }
+    for (int k = 0; k < 2; k++) {
+        upload(&s_sm_tex[k], px[k]);
+        s_sm_entry[k] = xbox_HeapAlloc(8, 8);
+        MEM32(s_sm_entry[k]) = s_sm_tex[k].hdr;
+        MEM32(s_sm_entry[k] + 4) = s_sm_tex[k].hdr;
+        uint32_t d = xbox_HeapAlloc(0x18, 8);
+        MEMF(d) = 0; MEMF(d + 4) = 0; MEMF(d + 8) = 1; MEMF(d + 12) = 1;
+        MEM32(d + 0x10) = k ? SM_TEX2 : SM_TEX;
+        MEM16(d + 0x14) = SM_W;
+        MEM16(d + 0x16) = SM_H;
+        s_sm_def[k] = d;
+    }
+    return 1;
+}
+
+/* ---------- the chosen row's pulsing blue ----------
+ *
+ * As the game's lists light their chosen item: a blue inside its plate, pulsing. The page is drawn only when it
+ * changes, so the blue is a sprite of its own, under the page (its plates' insides let it through), each frame. */
+#define HEAD_GLOW 0xBA                /* the game's haze behind a chosen sub-page's name (its Weapon page's strip) */
+#define GL_TW GLM_W
+#define GL_TH GLM_H
+static GuestTex s_gl_tex;
+uint32_t s_gl_entry, s_gl_def;
+
+static int gl_ready(void)
+{
+    if (s_gl_def)
+        return 1;
+    if (!s_gl_tex.hdr && !make_texture(&s_gl_tex, GL_TW, GL_TH, 0x2A))
+        return 0;
+    static uint32_t px[GL_TW * GL_TH];
+    for (int y = 0; y < GL_TH; y++)
+        for (int x = 0; x < GL_TW; x++) {
+            float v = fabsf((y + 0.5f) / GL_TH - 0.5f) * 2, u = fabsf((x + 0.5f) / GL_TW - 0.5f) * 2;
+            float a = 1.0f;                                         /* (solid: the plate's inside is its shape) */
+            (void)u;
+            uint32_t rgb = mix(0x8C88E8, 0x4A46B4, v);             /* the game's lavender, lighter along its middle */
+            px[y * GL_TW + x] = (uint32_t)lroundf(a * 255) << 24 | (rgb & 0xFFFFFF);
+        }
+    upload(&s_gl_tex, px);
+    s_gl_entry = xbox_HeapAlloc(8, 8);
+    MEM32(s_gl_entry) = s_gl_tex.hdr;
+    MEM32(s_gl_entry + 4) = s_gl_tex.hdr;
+    uint32_t d = xbox_HeapAlloc(0x18, 8);
+    MEMF(d) = 0; MEMF(d + 4) = 0; MEMF(d + 8) = 1; MEMF(d + 12) = 1;
+    MEM32(d + 0x10) = GL_TEX;
+    MEM16(d + 0x14) = GL_TW;
+    MEM16(d + 0x16) = GL_TH;
+    s_gl_def = d;
+    return 1;
+}
+
+static GuestTex s_gh_tex;
+uint32_t s_gh_entry, s_gh_def;
+
+static int gh_ready(void)
+{
+    if (s_gh_def)
+        return 1;
+    if (!s_gh_tex.hdr && !make_texture(&s_gh_tex, GH_TW, GH_TH, 0x2A))
+        return 0;
+    s_gh_entry = xbox_HeapAlloc(8, 8);
+    MEM32(s_gh_entry) = s_gh_tex.hdr;
+    MEM32(s_gh_entry + 4) = s_gh_tex.hdr;
+    s_gh_def = xbox_HeapAlloc(2 * 0x18, 8);         /* two: the haze, the letters */
+    return 1;
+}
+
+/* The glowing name drawn (s_gh_px, s_head_w x s_head_h of each half): to its texture, its two sprites' shape */
+static void gh_upload(void)
+{
+    upload_page(&s_gh_tex, s_gh_px);
+    for (int i = 0; i < 2; i++) {
+        uint32_t d = s_gh_def + i * 0x18;
+        MEMF(d) = 0;
+        MEMF(d + 4) = i * 0.5f;
+        MEMF(d + 8) = (float)s_head_w / GH_TW;
+        MEMF(d + 12) = i * 0.5f + (float)s_head_h / GH_TH;
+        MEM32(d + 0x10) = GH_TEX;
+        MEM16(d + 0x14) = GH_TW;                       /* the texture's size: a slice of it is drawn */
+        MEM16(d + 0x16) = GH_TH;
+    }
+}
+
+/* Each frame the page is up: the blue under the chosen row's inside (page units, s_glow), and under the chosen
+ * category's name (s_head), pulsing together */
+static void sel_glow(int focused)
+{
+    /* The game's menus' pulse counts by 0x8DAF20, which its own pages move a frame at a time; on ours (theirs not
+     * run) it stands still: moved on here, one a frame, so ours pulse, and theirs go on in step after. */
+    static uint32_t count_was;
+    if (MEM32(0x8DAF20) == count_was)
+        MEM32(0x8DAF20) = count_was + 1;
+    count_was = MEM32(0x8DAF20);
+    if (!focused)
+        return;
+    /* (the game's, measured on its lists: every 2 s from about a third up to full and back, in straight lines:
+     *  as long dark as bright; in step with its own, which all go by one count, as at 0x1EE4CE: the frame count
+     *  0x8DAF20 against a half-period 0xDB9ADA, |count mod 2n - n| / n, full when the count is a whole period) */
+    /* (darker, not fainter: the chosen plate's inside is left see-through for it, and the page's red came through
+     *  as it faded; the game's goes to black) */
+    const int n = MEM8(0xDB9ADA);
+    float tri;
+    if (n > 0) {
+        int m = (int32_t)MEM32(0x8DAF20) % (2 * n);
+        m += m < 0 ? 2 * n : 0;
+        tri = fabsf((float)(m - n)) / n;
+    } else {
+        tri = (float)fabs(fmod(SDL_GetTicks64() / 1000.0, 2.0) - 1.0);   /* (SDL's clock: clock_gettime is not Windows') */
+    }
+    const float a = 0.3f + 0.7f * tri;
+    if (s_head_on && s_gh_def && !s_dlg_open) {       /* the name: the game's haze pulsing, its letters over it as they are */
+        const float cx = PG_X + (s_head_cx - s_an_sdx) * PG_S;
+        /* Fade out under the left blade ornament (x = 16..72) while the strip slides in. */
+        float clip_a = 1.0f;
+        if (s_an_sdx > 0) {
+            clip_a = (cx - (STRIP_X0M + 24.0f)) / 48.0f;
+            if (clip_a < 0.0f) clip_a = 0.0f;
+            if (clip_a > 1.0f) clip_a = 1.0f;
+        }
+        const float ha = s_an_sa * clip_a;
+        const uint32_t d = sprite_def(HEAD_GLOW);
+        if (d && ha > 0.0f) {
+            /* (as the game's pages draw it: 46 of the menu's units tall from 6 above the strip's top, its middle on
+             *  the word's, as wide as 1.51 the word and 11 -- measured behind Melee Weapons 179.2, Archives 107.2,
+             *  Chapter Intro 164.8, Kunai Scrolls 161.6; tinted 0x8181FF; its alpha 0.2 to 1 and back, linear, with
+             *  the rows' blue) */
+            const float w = MEM16(d + 0x14) * (MEMF(d + 8) - MEMF(d)), h = MEM16(d + 0x16) * (MEMF(d + 12) - MEMF(d + 4));
+            if (w > 0 && h > 0) {
+                const float gw = 1.51f * s_head_tw * PG_S + 11.3f;
+                sprite_rgba(HEAD_GLOW, (int)lroundf(cx - gw / 2), STRIP_YM - 6, 0x1CE, 0, gw / w, 46.0f / h, 1.0f,
+                            (0.2f + 0.8f * (a - 0.3f) / 0.7f) * ha, 0xFF8181FFu);
+            }
+        }
+        if (ha > 0.0f) {
+            const float sc = PG_S * PAGE_W / PAGE_TW;
+            const int x = (int)lroundf(PG_X + (s_head[0] - s_an_sdx) * PG_S), y = (int)lroundf(PG_Y + s_head[1] * PG_S);
+            sprite(GH_SPRITE + 1, x, y, 0x1CF, 0, sc, sc, 1.0f, ha);   /* (with the strip, while it slides in) */
+        }
+    }
+    if (!s_glow_on || !gl_ready())
+        return;
+    if (s_glow_dirty) {                                /* the blue in the chosen plate's shape (s_glow_mask) */
+        static uint32_t gp[GL_TW * GL_TH];
+        for (int y = 0; y < GL_TH; y++) {
+            float v = fabsf((y + 0.5f) / GL_TH - 0.5f) * 2;
+            /* (the game's, as its lists show it: at its brightest about 127, 126, 238 over the plate, near its menus'
+             *  tint 0x8181FF, measured beside ours on its Weapon page) */
+            uint32_t rgb = mix(0x8C8BFF, 0x6C6BD6, v) & 0xFFFFFF;
+            for (int x = 0; x < GL_TW; x++)
+                gp[y * GL_TW + x] = (uint32_t)s_glow_mask[y * GL_TW + x] << 24 | rgb;
+        }
+        upload(&s_gl_tex, gp);
+        s_glow_dirty = 0;
+    }
+    /* while the rows slide in (page_anim), with its row: as far left as the row is, and cut at the page's left
+     * edge as the row is (the left of its texture left out) */
+    float gx0 = s_glow[0], cut = 0;
+    const int i = (int)floorf(((s_glow[1] + s_glow[3]) / 2 - MY(L_Y0)) / MU(L_PITCH));
+    if (s_an_rows && i >= 0 && i < s_an_rows && s_an_dx[i] > 0) {
+        gx0 -= s_an_dx[i];
+        if (gx0 < 0) {
+            cut = -gx0 / (s_glow[2] - s_glow[0]);
+            if (cut >= 1)
+                return;
+            gx0 = 0;
+        }
+    }
+    MEMF(s_gl_def) = cut;
+    float x = PG_X + gx0 * PG_S, y = PG_Y + s_glow[1] * PG_S;
+    float w = (s_glow[2] - s_glow[0]) * PG_S, h = (s_glow[3] - s_glow[1]) * PG_S;
+    sprite(GL_SPRITE, (int)lroundf(x), (int)lroundf(y), 0x1CA, 0, w / GL_TW, h / GL_TH, a, 1.0f);
+}
+
+/* From the page's drawing: the marks for rows above and below what is shown, centred on the rows' plates (the
+ * game's sprite 0x246, from x), over the first plate's top and under the last's (its top last_y) */
+void ngb_scroll_marks(int above, int below, int x, int first_y, int last_y)
+{
+    if ((!above && !below) || !sm_ready())
+        return;
+    uint32_t def = sprite_def(0x246);
+    const float k = MEMF(0x415424);                    /* (the plates' scale, as the page draws them) */
+    int w = (int)lroundf((def ? MEM16(def + 0x14) : 220) * k), h = 36;   /* (the plate: its texture's rows 0-35) */
+    int cx = x + w / 2 - SM_W / 2;
+    if (above)
+        sprite(SM_SPRITE, cx, first_y - SM_H - 2, 0x1C2, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+    if (below)
+        sprite(SM_SPRITE2, cx, last_y + h + 2, 0x1C2, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+    s_sm_ms = SDL_GetTicks64();
+    s_sm_at[0] = above ? (float)(first_y - SM_H / 2 - 2) : -1000;
+    s_sm_at[1] = below ? (float)(last_y + h + 2 + SM_H / 2) : -1000;
+    s_sm_cx = (float)(cx + SM_W / 2);
+}
+
+/* For the mouse (the main thread): -1 on the up mark, 1 on the down one, while they are drawn; else 0 */
+int ngb_scroll_mark_hit(float x, float y)
+{
+    uint64_t now = SDL_GetTicks64();   /* (the same clock as s_sm_ms) */
+    if (now - s_sm_ms > 150 || fabsf(x - s_sm_cx) > SM_W)
+        return 0;
+    for (int k = 0; k < 2; k++)
+        if (fabsf(y - s_sm_at[k]) < SM_H)
+            return k ? 1 : -1;
+    return 0;
+}
 
 /* Debugging (NGB_SPRITE_RANGE_DUMP=lo-hi, hex ids): each sprite of the range's definition, and each
  * texture they use whole, as PPM in the working directory -- once. */
@@ -2747,68 +4689,264 @@ void ngb_sprite_range_dump(void)
 
 /* ---------- the extra costumes' pictures ---------- */
 
-/* The Costume Selection's pictures (src/costume_menu.c) for the costumes the game never offers, which
- * it has none of: its own default costume's picture (sprite 0x750) as a dark silhouette, the costume's
- * name across it in the game's letters. */
-#define CP_SPRITE (PT_SPRITE + 12)    /* + 0..2: costumes 1-3 */
-#define CP_TEX    (PT_TEX + 12)
-static GuestTex s_cp_tex[3];
-static uint32_t s_cp_entry[3], s_cp_def[3];
+/* The Costume Selection's pictures (src/costume_menu.c) for the two costumes the game never offers (1, Shinobi
+ * Shozoku, and 2, the Ninja of the Future), which it has none of: its own default costume's picture (sprite 0x750)
+ * as a dark silhouette, the costume's name across it in the game's letters. A picture of the player's own, in the
+ * texture packs' folder (NV2A_TEX_REPLACE, <data>/textures: costume_shinobi / costume_future, .png or .dds), is
+ * shown instead, without the name; it is drawn at the game's pictures' size (256 x 512: that shape, or twice it). */
+
+static GuestTex s_cp_tex[2];
+uint32_t s_cp_entry[2], s_cp_def[2];
 static int s_cp_failed;
+static const char *const s_cp_name[2] = { "SHINOBI", "FUTURE" };
+static const char *const s_cp_file[2] = { "costume_shinobi", "costume_future" };
+
+unsigned char *stbi_load_from_memory(const unsigned char *buf, int len, int *x, int *y, int *comp, int req);
+void stbi_image_free(void *p);
+
+static uint8_t *cp_file_bytes(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    uint8_t *b = NULL;
+    long len = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (len > 0 && len < (64 << 20) && fseek(f, 0, SEEK_SET) == 0 && (b = malloc((size_t)len)) &&
+        fread(b, 1, (size_t)len, f) != (size_t)len) {
+        free(b);
+        b = NULL;
+    }
+    fclose(f);
+    *n = b ? (size_t)len : 0;
+    return b;
+}
+
+static uint32_t rgb565(unsigned c)
+{
+    unsigned r = c >> 11 & 31, g = c >> 5 & 63, b = c & 31;
+    return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+
+/* A .dds's top level as ARGB: DXT1/3/5, BC7 (a DX10 header's), plain 32-bit (BGRA or RGBA by its masks), or 8-bit with a palette (as the
+ * game's own pictures are). NULL: not one of those. */
+static uint32_t *cp_dds(const uint8_t *f, size_t n, int *w, int *h)
+{
+    #define U32(at) ((uint32_t)f[at] | (uint32_t)f[(at) + 1] << 8 | (uint32_t)f[(at) + 2] << 16 | (uint32_t)f[(at) + 3] << 24)
+    if (n < 128 || memcmp(f, "DDS ", 4) || U32(4) != 124)
+        return NULL;
+    *h = (int)U32(12);
+    *w = (int)U32(16);
+    uint32_t pf = U32(80), cc = U32(84);
+    int kind = (pf & 4) && cc == 0x31545844 ? 1 : (pf & 4) && cc == 0x33545844 ? 3 : (pf & 4) && cc == 0x35545844 ? 5
+             : (pf & 0x40) && U32(88) == 32 ? 32 : (pf & 0x20) && U32(88) == 8 ? 8 : 0;
+    size_t at = 128;                                   /* (a DX10 header has 20 bytes more, its format the first) */
+    if ((pf & 4) && cc == 0x30315844 && n >= 148 && (U32(128) == 98 || U32(128) == 99) &&
+        U32(132) != 2 && U32(132) != 4 && !(U32(136) & 4) && U32(140) <= 1) {   /* (2D: no cube map, array or volume) */
+        kind = 7;
+        at = 148;
+    }
+    if (!kind || *w <= 0 || *h <= 0 || *w > 8192 || *h > 8192)
+        return NULL;
+    size_t bw = (size_t)(*w + 3) / 4, bh = (size_t)(*h + 3) / 4, bs = kind == 1 ? 8 : 16;
+    if (n - at < (kind == 32 ? (size_t)*w * *h * 4 : kind == 8 ? 1024 + (size_t)*w * *h : bw * bh * bs))
+        return NULL;
+    uint32_t *px = calloc((size_t)*w * *h, sizeof *px);
+    const uint8_t *d = f + at;
+    if (!px)
+        return NULL;
+    if (kind == 8) {                                   /* 256 entries of R, G, B, A, then an index a pixel */
+        for (int i = 0; i < *w * *h; i++) {
+            const uint8_t *e = d + 4 * d[1024 + i];
+            px[i] = (uint32_t)e[3] << 24 | (uint32_t)e[0] << 16 | (uint32_t)e[1] << 8 | e[2];
+        }
+        return px;
+    }
+    if (kind == 32) {
+        int rgba = U32(92) == 0x000000FF, alpha = pf & 1;
+        for (int i = 0; i < *w * *h; i++, d += 4) {
+            uint32_t a = alpha ? d[3] : 255, r = rgba ? d[0] : d[2], b = rgba ? d[2] : d[0];
+            px[i] = a << 24 | r << 16 | (uint32_t)d[1] << 8 | b;
+        }
+        return px;
+    }
+    for (size_t by = 0; by < bh; by++)
+        for (size_t bx = 0; bx < bw; bx++, d += bs) {
+            if (kind == 7) {
+                uint8_t t[64];
+                ngb_bc7_block(d, t);
+                for (int i = 0; i < 16; i++) {
+                    size_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
+                    if ((int)x < *w && (int)y < *h)
+                        px[y * *w + x] = (uint32_t)t[4 * i + 3] << 24 | (uint32_t)t[4 * i] << 16 |
+                                         (uint32_t)t[4 * i + 1] << 8 | t[4 * i + 2];
+                }
+                continue;
+            }
+            const uint8_t *c = kind == 1 ? d : d + 8;
+            unsigned c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8;
+            uint32_t pal[4] = { rgb565(c0), rgb565(c1) }, al[16];
+            int four = kind != 1 || c0 > c1;
+            for (int k = 0; k < 3; k++) {
+                unsigned a = pal[0] >> (8 * k) & 255, b = pal[1] >> (8 * k) & 255;
+                pal[2] |= (four ? (2 * a + b) / 3 : (a + b) / 2) << (8 * k);
+                pal[3] |= (four ? (a + 2 * b) / 3 : 0) << (8 * k);
+            }
+            for (int i = 0; i < 16; i++) {
+                unsigned idx = c[4 + i / 4] >> (2 * (i % 4)) & 3;
+                al[i] = kind == 1 ? (!four && idx == 3 ? 0 : 255)
+                      : kind == 3 ? (d[i / 2] >> (4 * (i & 1)) & 15) * 17 : 255;
+                al[i] = al[i] << 24 | pal[idx];
+            }
+            if (kind == 5) {
+                unsigned a[8] = { d[0], d[1] };
+                for (int k = 2; k < 8; k++)
+                    a[k] = a[0] > a[1] ? ((8 - k) * a[0] + (k - 1) * a[1]) / 7
+                         : k < 6 ? ((6 - k) * a[0] + (k - 1) * a[1]) / 5 : k == 6 ? 0 : 255;
+                uint64_t bits = 0;
+                for (int k = 0; k < 6; k++)
+                    bits |= (uint64_t)d[2 + k] << (8 * k);
+                for (int i = 0; i < 16; i++)
+                    al[i] = (al[i] & 0xFFFFFF) | a[bits >> (3 * i) & 7] << 24;
+            }
+            for (int i = 0; i < 16; i++) {
+                size_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
+                if ((int)x < *w && (int)y < *h)
+                    px[y * *w + x] = al[i];
+            }
+        }
+    return px;
+    #undef U32
+}
+
+/* The player's picture for costume slot i, ARGB at its own size (halved until it fits 512 x 1024, twice the game's own); NULL none. */
+static uint32_t *cp_custom(int i, int *w, int *h)
+{
+    const char *dir = getenv("NV2A_TEX_REPLACE");
+    char path[4200];
+    size_t n;
+    uint8_t *b;
+    uint32_t *px = NULL;
+    if (!dir || !*dir)
+        return NULL;
+    snprintf(path, sizeof path, "%s/%s.dds", dir, s_cp_file[i]);
+    if ((b = cp_file_bytes(path, &n))) {
+        px = cp_dds(b, n, w, h);
+        if (!px)
+            fprintf(stderr, "[COSTUME] %s: not DXT1/3/5, BC7, 32-bit nor 8-bit with a palette\n", path);
+        free(b);
+    }
+    snprintf(path, sizeof path, "%s/%s.png", dir, s_cp_file[i]);
+    if (!px && (b = cp_file_bytes(path, &n))) {
+        int c;
+        uint8_t *rgba = stbi_load_from_memory(b, (int)n, w, h, &c, 4);
+        if (rgba && *w > 0 && *h > 0) {
+            px = malloc((size_t)*w * *h * sizeof *px);
+            for (int k = 0; px && k < *w * *h; k++)
+                px[k] = (uint32_t)rgba[4 * k + 3] << 24 | (uint32_t)rgba[4 * k] << 16 |
+                        (uint32_t)rgba[4 * k + 1] << 8 | rgba[4 * k + 2];
+        } else
+            fprintf(stderr, "[COSTUME] %s: not a picture\n", path);
+        if (rgba)
+            stbi_image_free(rgba);
+        free(b);
+    }
+    while (px && (*w > 512 || *h > 1024)) {           /* (a box filter, by halves; 512 x 1024 is twice the game's) */
+        int nw = (*w + 1) / 2, nh = (*h + 1) / 2;
+        uint32_t *half = malloc((size_t)nw * nh * sizeof *half);
+        if (!half) {
+            free(px);
+            return NULL;
+        }
+        for (int y = 0; y < nh; y++)
+            for (int x = 0; x < nw; x++) {
+                unsigned sum[4] = { 0 };
+                for (int k = 0; k < 4; k++) {
+                    int sx = 2 * x + (k & 1), sy = 2 * y + (k >> 1);
+                    uint32_t c = px[(sy < *h ? sy : *h - 1) * *w + (sx < *w ? sx : *w - 1)];
+                    for (int ch = 0; ch < 4; ch++)
+                        sum[ch] += c >> (8 * ch) & 255;
+                }
+                half[y * nw + x] = (sum[3] / 4) << 24 | (sum[2] / 4) << 16 | (sum[1] / 4) << 8 | sum[0] / 4;
+            }
+        free(px);
+        px = half;
+        *w = nw;
+        *h = nh;
+    }
+    return px;
+}
 
 uint32_t ngb_extra_costume_picture(int n)
 {
     int i = n - 1;
-    if (i < 0 || i > 2 || s_cp_failed)
+    if (i < 0 || i > 1 || s_cp_failed)
         return 0;
     if (s_cp_def[i])
         return CP_SPRITE + i;
     uint32_t def = sprite_def(0x750);
     if (!def || (!s_font_body.data && !stbtt_InitFont(&s_font_body, ngb_font_body, 0)))
         return 0;                                      /* not loaded yet: later */
-    uint32_t ti = MEM32(def + 0x10), hdr = MEM32(0x8DBB28 + ti * 8), pal = MEM32(0x8DBB2C + ti * 8);
-    int w, h;
-    uint32_t *src = hdr ? read_texture(hdr, pal, &w, &h) : NULL;
-    if (!src) {
-        s_cp_failed = 1;
-        return 0;
-    }
-    int x0 = (int)lroundf(MEMF(def) * w), y0 = (int)lroundf(MEMF(def + 4) * h);
-    int cw = (int)lroundf((MEMF(def + 8) - MEMF(def)) * w), ch = (int)lroundf((MEMF(def + 12) - MEMF(def + 4)) * h);
-    int tw = 1, th = 1;
-    while (tw < cw) tw <<= 1;
-    while (th < ch) th <<= 1;
-    if (cw <= 8 || ch <= 8 || tw > 1024 || th > 1024 || x0 < 0 || y0 < 0 || x0 + cw > w || y0 + ch > h) {
+    int cw, ch, tw = 1, th = 1;
+    uint32_t *px = NULL, *own = cp_custom(i, &cw, &ch);
+    if (own) {
+        while (tw < cw) tw <<= 1;
+        while (th < ch) th <<= 1;
+        px = calloc((size_t)tw * th, sizeof *px);
+        for (int y = 0; px && y < ch; y++)
+            memcpy(px + (size_t)y * tw, own + (size_t)y * cw, (size_t)cw * sizeof *px);
+        free(own);
+        if (!px)
+            return 0;                                  /* (tried again the next time the menu opens) */
+    } else {
+        uint32_t ti = MEM32(def + 0x10), hdr = MEM32(0x8DBB28 + ti * 8), pal = MEM32(0x8DBB2C + ti * 8);
+        int w, h;
+        uint32_t *src = hdr ? read_texture(hdr, pal, &w, &h) : NULL;
+        if (!src) {
+            s_cp_failed = 1;
+            return 0;
+        }
+        int x0 = (int)lroundf(MEMF(def) * w), y0 = (int)lroundf(MEMF(def + 4) * h);
+        cw = (int)lroundf((MEMF(def + 8) - MEMF(def)) * w);
+        ch = (int)lroundf((MEMF(def + 12) - MEMF(def + 4)) * h);
+        while (tw < cw) tw <<= 1;
+        while (th < ch) th <<= 1;
+        if (cw <= 8 || ch <= 8 || tw > 1024 || th > 1024 || x0 < 0 || y0 < 0 || x0 + cw > w || y0 + ch > h) {
+            free(src);
+            s_cp_failed = 1;
+            return 0;
+        }
+        px = calloc((size_t)tw * th, sizeof *px);
+        uint8_t *m = calloc((size_t)tw * th, 1);
+        if (!px || !m) {
+            free(src);
+            free(px);
+            free(m);
+            return 0;
+        }
+        for (int y = 0; y < ch; y++)                   /* the shape, dark, a little of its detail left */
+            for (int x = 0; x < cw; x++) {
+                uint32_t c = src[(y0 + y) * w + x0 + x];
+                float l = luma(c) / 255.0f;
+                px[y * tw + x] = (c & 0xFF000000u) | (mix(0x1C1C2A, 0x7A7896, l) & 0xFFFFFF);
+            }
         free(src);
-        s_cp_failed = 1;
-        return 0;
+        int game = s_game_font;
+        s_game_font = game_font_ready();
+        const char *name = s_cp_name[i];
+        float size = ch * 0.085f, tx = text_width(&s_font_body, name, size, 1.0f);
+        draw_text(m, tw, th, &s_font_body, name, size, 1.0f, (cw - tx) / 2, ch * 0.56f);
+        s_game_font = game;
+        for (int y = 2; y < th; y++)                   /* the dark edge under, then the letters */
+            for (int x = 2; x < tw; x++) {
+                float a = m[(y - 2) * tw + x - 2] / 255.0f;
+                if (a > 0)
+                    px[y * tw + x] = 0xFF000000u | (mix(px[y * tw + x], 0x000000, a * 0.8f) & 0xFFFFFF);
+            }
+        for (int i2 = 0; i2 < tw * th; i2++)
+            if (m[i2])
+                px[i2] = 0xFF000000u | (mix(px[i2], 0xF0F0F0, m[i2] / 255.0f) & 0xFFFFFF);
+        free(m);
     }
-    uint32_t *px = calloc((size_t)tw * th, sizeof *px);
-    uint8_t *m = calloc((size_t)tw * th, 1);
-    for (int y = 0; y < ch; y++)                       /* the shape, dark, a little of its detail left */
-        for (int x = 0; x < cw; x++) {
-            uint32_t c = src[(y0 + y) * w + x0 + x];
-            float l = luma(c) / 255.0f;
-            px[y * tw + x] = (c & 0xFF000000u) | (mix(0x1C1C2A, 0x7A7896, l) & 0xFFFFFF);
-        }
-    free(src);
-    int game = s_game_font;
-    s_game_font = game_font_ready();
-    char name[16];
-    snprintf(name, sizeof name, "EXTRA %d", n);
-    float size = ch * 0.085f, tx = text_width(&s_font_body, name, size, 1.0f);
-    draw_text(m, tw, th, &s_font_body, name, size, 1.0f, (cw - tx) / 2, ch * 0.56f);
-    s_game_font = game;
-    for (int y = 2; y < th; y++)                       /* the dark edge under, then the letters */
-        for (int x = 2; x < tw; x++) {
-            float a = m[(y - 2) * tw + x - 2] / 255.0f;
-            if (a > 0)
-                px[y * tw + x] = 0xFF000000u | (mix(px[y * tw + x], 0x000000, a * 0.8f) & 0xFFFFFF);
-        }
-    for (int i2 = 0; i2 < tw * th; i2++)
-        if (m[i2])
-            px[i2] = 0xFF000000u | (mix(px[i2], 0xF0F0F0, m[i2] / 255.0f) & 0xFFFFFF);
-    free(m);
     int ok = make_texture(&s_cp_tex[i], tw, th, 0x2A);
     if (ok)
         upload(&s_cp_tex[i], px);
@@ -2843,12 +4981,12 @@ int ngb_confirm_hit(float x, float y)
     return -1;
 }
 
-/* The main menu's EXIT TO DESKTOP (src/main_menu.c): the box, each frame
+/* The main menu's EXIT GAME (src/main_menu.c): the box, each frame
  * of the main menu's drawer; Yes closes the game. */
 static int s_mm_exit;
 void ngb_main_menu_exit(void)
 {
-    if (!s_mm_exit && ngb_confirm_open("Exit to Desktop?", 0))
+    if (!s_mm_exit && ngb_confirm_open("Exit Game?", 0))
         s_mm_exit = 1;
 }
 
@@ -2867,55 +5005,191 @@ int ngb_main_menu_exit_tick(void)
     return 0;
 }
 
+/* RECOMP SETTINGS' Cheats (src/pc_menu.c): "Do you want to use cheats?" over the game's menu as the page opens,
+ * No chosen, the pad taken while it is open; each frame -1 while it is, then 1 Yes (settings.ini cheats_unlocked:
+ * the pause menu's Cheats too) or 0 No (locked, asked again next time). */
+static const char s_cheat_q[] = "Do you want to use cheats?";
+static int s_mm_cheat;
+int ngb_cheats_ask_open(void)
+{
+    if (!s_mm_cheat && ngb_confirm_open(s_cheat_q, 0)) {
+        s_mm_cheat = 1;
+        s_dlg_z = 0x1FA;                              /* over the page's rows and plates */
+    }
+    return s_mm_cheat;
+}
+
+int ngb_cheats_ask_tick(void)
+{
+    if (!s_mm_cheat)
+        return 0;
+    int r = ngb_confirm_tick();
+    if (r < 0)
+        return -1;
+    s_mm_cheat = 0;
+    ngb_tab_give_pad();
+    if (r == 1)
+        ngb_pc_set_setting(46, 1);
+    return r;
+}
+
+/* ---------- the Talisman of Rebirth, equipped from the item page ----------
+ *
+ * The item page lists the Talisman of Rebirth but gives it no Select (src/talisman.c gives it one): A or X on
+ * it equips or unequips it -- the Talisman of Rebirth setting (43, settings.ini talisman_of_rebirth; src/cheats.c
+ * sub_002FD3E0 reads it as Ryu falls) -- and "Equipped" or "Not Equipped" is shown over the page, by its count.
+ * Each frame the page's hint is drawn with the talisman chosen. */
+
+#define TL_W 150                      /* in the menu's 720x480 */
+#define TL_H 24
+#define TL_TW 512                     /* its texture */
+#define TL_TH 128
+static GuestTex s_tl_tex;
+uint32_t s_tl_def, s_tl_entry;
+
+static int tl_ready(void)
+{
+    if (s_tl_def)
+        return 1;
+    if (!s_font_body.data && !stbtt_InitFont(&s_font_body, ngb_font_body, 0))
+        return 0;
+    if (!make_texture(&s_tl_tex, TL_TW, TL_TH, 0x2A))
+        return 0;
+    s_tl_entry = xbox_HeapAlloc(8, 8);
+    MEM32(s_tl_entry) = s_tl_tex.hdr;
+    MEM32(s_tl_entry + 4) = s_tl_tex.hdr;
+    uint32_t d = xbox_HeapAlloc(0x18, 8);
+    MEMF(d) = 0; MEMF(d + 4) = 0; MEMF(d + 8) = 1; MEMF(d + 12) = 1;
+    MEM32(d + 0x10) = TL_TEX;
+    MEM16(d + 0x14) = TL_W;
+    MEM16(d + 0x16) = TL_H;
+    s_tl_def = d;
+    return 1;
+}
+
+/* The word in the game's menu font, right-aligned in the texture, in rgb over a dark edge. */
+static void tl_draw(int on)
+{
+    static uint32_t px[TL_TW * TL_TH];
+    static uint8_t m[TL_TW * TL_TH];
+    const float k = (float)TL_TW / TL_W;
+    const char *t = on ? "Equipped" : "Not Equipped";
+    uint32_t rgb = on ? 0xF0F0F0 : 0x9A9A9A;
+    memset(px, 0, sizeof px);
+    memset(m, 0, sizeof m);
+    int game = s_game_font;
+    s_game_font = game_font_ready();
+    float w = text_width(&s_font_body, t, 19 * k, 1.0f);
+    draw_text(m, TL_TW, TL_TH, &s_font_body, t, 19 * k, 1.0f, TL_TW - 4 - w, 18 * k);
+    s_game_font = game;
+    for (int Y = 3; Y < TL_TH; Y++)                    /* the dark edge under, then the letters */
+        for (int X = 3; X < TL_TW; X++)
+            if (m[(Y - 3) * TL_TW + X - 3])
+                px[Y * TL_TW + X] = (uint32_t)(m[(Y - 3) * TL_TW + X - 3] * 0.8f) << 24;
+    for (int i = 0; i < TL_TW * TL_TH; i++)
+        if (m[i]) {
+            uint32_t c = px[i];
+            float a = m[i] / 255.0f, ca = (c >> 24) / 255.0f, oa = a + ca * (1 - a);
+            px[i] = (uint32_t)lroundf(oa * 255) << 24 | (mix(c, rgb, oa > 0 ? a / oa : 1) & 0xFFFFFF);
+        }
+    upload(&s_tl_tex, px);
+}
+
+void ngb_talisman_item_page(void)
+{
+    static int pad_was = -1, drawn = -1;
+    static uint64_t last_ms;
+    int pad = (MEM32(MEM8(0xDB932E) * 0x78 + 0xD219A8) & 0x500) != 0;   /* A or X (0x10, Start, closes the menu) */
+    uint64_t now = SDL_GetTicks64();
+    if (now - last_ms > 100)
+        pad_was = 1;                                   /* (just come onto it: a press held from before is not one) */
+    last_ms = now;
+    if (pad && pad_was == 0) {
+        ngb_pc_set_setting(43, !ngb_pc_setting(43));
+        play_sound(ngb_pc_setting(43) ? 6 : 3);
+    }
+    pad_was = pad;
+    if (!tl_ready())
+        return;
+    int on = ngb_pc_setting(43) != 0;
+    if (drawn != on) {
+        tl_draw(on);
+        drawn = on;
+    }
+    sprite(TL_SPRITE, 650 - TL_W, 292, 0x1F8, 0, 1.0f, 1.0f, 1.0f, 1.0f);   /* over the count's box, by its right */
+}
+
 /* ---------- Exit's page ---------- */
 
 /* Return to Game (the game's own Exit: the menu closed, as Start does),
  * Return to Main Menu (the game has no way back from play but the console's
  * reset: the program starts again, at the main menu -- src/ingame_menu.c)
- * and Exit to Desktop; the last two after a second A. */
+ * and Exit Game; the last two after a second A. */
 void ngb_pause_resume(void);          /* src/ingame_menu.c */
 void ngb_restart_to_menu(void);
 void ngb_quit_to_desktop(void);
 
 #define EXIT_ROWS 3
-static const char *const s_exit_label[EXIT_ROWS] = { "Return to Game", "Return to Main Menu", "Exit to Desktop" };
+#define EXIT_X1M 352                  /* its rows' right (the menu's units): the longest name's end, and a little room,
+                                       * as the game's (its plates one width, its long names squeezed into them) */
+static const char *const s_exit_label[EXIT_ROWS] = { "Return to Game", "Return to Main Menu", "Exit Game" };
 static const char *const s_exit_help[EXIT_ROWS] = {
     "Closes this menu.",
     "Back to the main menu. Unsaved progress is lost.",
     "Closes the game. Unsaved progress is lost.",
 };
-static const char *const s_exit_q[EXIT_ROWS] = { "", "Return to the Main Menu?", "Exit to Desktop?" };
+static const char *const s_exit_q[EXIT_ROWS] = { "", "Return to the Main Menu?", "Exit Game?" };
 static int s_exit_row, s_exit_armed = -1;   /* (no longer armed: the box asks) */
 
 static void draw_exit_page(int focused, int row, int armed)
 {
-    static uint32_t px[PAGE_TW * PAGE_TH];
-    static uint8_t m[PAGE_TW * PAGE_TH];
-    memset(px, 0, sizeof px);
+    static uint32_t px[PX_MAX_W * PX_MAX_H];
+    static uint8_t m[PX_MAX_W * PX_MAX_H];
+    memset(px, 0, sizeof *px * PX_TW * PX_TH);
+    memset(m, 0, (size_t)PX_TW * PX_TH);   /* (page_text clears only each line's box) */
+    const int plates = piece_ok(0);                    /* (as the Settings page's rows: the game's list) */
+    const int chosen = focused && row >= 0 && row < EXIT_ROWS ? row : -1;
+    s_glow_on = 0;
+    s_head_on = 0;
+    if (plates)                                        /* the plates first, the chosen one last (as Controls') */
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < EXIT_ROWS; i++) {
+                int sel = focused && i == row;
+                if (sel == pass)
+                    page_plate(px, sel ? SEL_X0(MX(L_X0)) : MX(L_X0),
+                               sel ? SEL_X1(MX(L_X0), MX(EXIT_X1M)) : MX(EXIT_X1M),
+                               MY(L_Y0) + i * MU(L_PITCH) + row_dy(i, chosen), sel ? 1.25f : 1.0f);
+            }
     for (int i = 0; i < EXIT_ROWS; i++) {
-        float y = 12 + i * (ROW_H + 4);
+        float y = MY(L_Y0) + i * MU(L_PITCH), base = y + (plates ? MU(L_BASE) + row_dy(i, chosen) : MU(L_PITCH) * 0.66f);
         int sel = focused && i == row;
-        if (sel) {
-            page_fill(px, 0, y + 2, 10, ROW_H - 4, 0xE6E4FF, 0.95f, 0.85f);
-            page_fill(px, 10, y + 2, 440, ROW_H - 4, 0x6E64DC, 0.85f, 0.05f);
-        }
-        page_text(px, m, s_exit_label[i], 20, y + 19, 20,
-                  sel ? 0xF5EB5A : focused ? 0xE6E6EB : 0xA0A0A8, 0);
+        if (!plates && sel)
+            page_fill(px, MX(L_X0), y + 2, MX(EXIT_X1M) - MX(L_X0), MU(L_PITCH) - 4, 0x6E64DC, 0.85f, 0.05f);
+        page_text_sh(px, m, s_exit_label[i], MX(L_TEXT_X) + (sel ? SEL_DX : 0), base + (sel ? SEL_DROP(L_TEXT) : 0),
+                     sel ? L_TEXT * SEL_TEXT : L_TEXT, sel ? 0xFFFFFF : focused ? 0xE6E6EB : 0xA0A0A8, 0, 0);
     }
     if (focused && row >= 0 && row < EXIT_ROWS && !armed)   /* (not under the box: it showed through it) */
-        page_text(px, m, s_exit_help[row], 445, 12 + EXIT_ROWS * (ROW_H + 4) + 18, 15, 0xFFFFFF, 2);
-    upload(&s_tex[2], px);
+        page_desc(px, m, s_exit_help[row]);
+    s_anim_src.px = px;
+    s_anim_src.rows = EXIT_ROWS;
+    s_anim_src.chosen = chosen;
+    s_anim_src.strip = 0;
+    s_anim_src.x1 = MX(DESC_X - 2);
+    page_upload(px);
 }
 
-static void pt_exit_draw(void)
+void pt_exit_draw(void)
 {
+    hd_follow();
     if (ngb_confirm_is_open()) {                       /* Are you sure? (over the page, without its help line) */
         if (s_drawn.page != 1 || s_drawn.row != -2) {
             draw_exit_page(1, s_exit_row, 1);
             s_drawn.page = 1;
             s_drawn.row = -2;
         }
-        sprite(PT_SPRITE + 2, PAGE_X, PAGE_Y, 0x1CC, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+        page_anim(1, 0);                              /* (kept going: else, the box gone, it started again) */
+        sel_glow(s_focus);
+        page_sprite();
         int r = ngb_confirm_tick();
         if (r == 1) {
             if (s_exit_row == 1)
@@ -2930,10 +5204,12 @@ static void pt_exit_draw(void)
         return;
     }
     int was = s_focus;
-    int key = ngb_pause_tab_key(&s_focus);
+    int key = ngb_pause_page_key(&s_focus, 2);
+    int lr = ngb_pause_tab_lr();
     if (key == K_CLEAR)
         key = K_OK;                                   /* X chooses, as in the game's menus (#111) */
-    if (key & K_ROW) {                                /* the mouse on a row */
+    const int from_row = (key & K_ROW) != 0;
+    if (from_row) {                                   /* the mouse on a row */
         int r = key & 0xFFFF;
         if (r < EXIT_ROWS && r != s_exit_row) {
             s_exit_row = r;
@@ -2942,18 +5218,38 @@ static void pt_exit_draw(void)
         }
         key = 0;
     }
-    if (s_focus && !was) {
+    if (s_focus && !was && !from_row) {
         s_exit_row = 0;                               /* in: on Return to Game */
         s_exit_armed = -1;
     }
     if (!s_focus)
         s_exit_armed = -1;
     switch (key) {
-    case K_UP:
-    case K_DOWN:
-        s_exit_row = (s_exit_row + (key == K_UP ? EXIT_ROWS - 1 : 1)) % EXIT_ROWS;
+    case K_UP:                                        /* up past the first: to the tabs, as the game's pages (no wrap) */
+        if (s_exit_row == 0) {
+            if (!ngb_pause_tab_repeat()) {
+                s_focus = 0;
+                ngb_tab_give_pad();
+            }
+            break;
+        }
+        s_exit_row--;
         s_exit_armed = -1;
         play_sound(1);
+        break;
+    case K_DOWN:
+        if (s_exit_row < EXIT_ROWS - 1) {
+            s_exit_row++;
+            s_exit_armed = -1;
+            play_sound(1);
+        }
+        break;
+    case K_LEFT:                                      /* to the tab beside, as from the game's own pages */
+    case K_RIGHT:
+        s_focus = 0;
+        s_exit_armed = -1;
+        ngb_tab_pass_press(key == K_LEFT ? -1 : 1);
+        lr = ngb_pause_tab_lr();
         break;
     case K_OK:
         play_sound(6);
@@ -2965,9 +5261,9 @@ static void pt_exit_draw(void)
         }
         break;
     }
-    if (s_focus != was && !(key == K_OK && s_exit_row == 0))
+    if (s_focus != was && !lr && !(key == K_OK && s_exit_row == 0))
         play_sound(s_focus ? 6 : 3);
-    int shown = s_exit_row * 4 + s_exit_armed + 1;
+    int shown = (s_exit_row * 4 + s_exit_armed + 1) | plate_kind() << 8;   /* (and the plates readable since) */
     if (s_drawn.page != 1 || s_focus != s_drawn.focused || shown != s_drawn.row || s_drawn.zh != ngb_zh_on()) {
         s_drawn.zh = ngb_zh_on();
         draw_exit_page(s_focus, s_exit_row, 0);
@@ -2975,7 +5271,9 @@ static void pt_exit_draw(void)
         s_drawn.focused = s_focus;
         s_drawn.row = shown;
     }
-    sprite(PT_SPRITE + 2, PAGE_X, PAGE_Y, 0x1CC, 0, 1.0f, 1.0f, 1.0f, 1.0f);
+    page_anim(1, 0);
+    sel_glow(s_focus);
+    page_sprite();
 }
 
 /* What the mouse points at: 0 the Settings page, 1 Exit's, 2 the box. */
@@ -2984,11 +5282,16 @@ int ngb_pause_tab_page(void) { return s_dlg_open ? 2 : s_ov_open > 0 ? 3 : s_dra
 /* For the mouse: Exit's page's row at (x, y), or -1. */
 int ngb_pause_exit_hit(float x, float y)
 {
-    x -= PAGE_X;
-    y -= PAGE_Y;
-    if (x < 0 || x >= PAGE_W || y < 12 || y >= 12 + EXIT_ROWS * (ROW_H + 4))
+    x = (x - PG_X) / PG_S;
+    y = (y - PG_Y) / PG_S;
+    if (y < MY(L_Y0) || y >= MY(L_Y0) + EXIT_ROWS * MU(L_PITCH))
         return -1;
-    return (int)((y - 12) / (ROW_H + 4));
+    int r = (int)((y - MY(L_Y0)) / MU(L_PITCH));
+    if (r < 0 || r >= EXIT_ROWS)
+        return -1;
+    float x0 = s_focus && r == s_exit_row ? SEL_X0(MX(L_X0)) : MX(L_X0);
+    float x1 = s_focus && r == s_exit_row ? SEL_X1(MX(L_X0), MX(EXIT_X1M)) : MX(EXIT_X1M);
+    return x >= x0 && x < x1 ? r : -1;
 }
 
 /* ---------- the engine's tables ---------- */
@@ -3020,6 +5323,16 @@ static uint32_t s_pages;
 
 void ngb_pause_tab_init(void)
 {
+#ifdef __ANDROID__
+    extern int ngb_gpu_choice_offered(void);   /* src/android_gpu.c: both drivers work here (decided now if not yet) */
+    if (!ngb_gpu_choice_offered()) {
+        signed char *r = s_cat_rows[0];
+        for (int i = 0, j = 0; i < CAT_ROWS; i++)
+            if (r[i] != S_GPUDRV)
+                r[j++] = r[i];
+        r[CAT_ROWS - 1] = -1;
+    }
+#endif
     if (getenv("NGB_NO_SETTINGS_TAB"))  /* the game's six tabs */
         return;
     int n = 0;
@@ -3051,7 +5364,7 @@ void ngb_pause_tab_init(void)
 /* The tab row's last row: 6 once there is a seventh tab to show; the row
  * before it Options (nothing: 0xFF, the engine opens no page) then, Exit's
  * own (close) while there is none. */
-static void pt_rows(void)
+void pt_rows(void)
 {
     if (!s_pages)
         return;
@@ -3066,3159 +5379,3 @@ static void pt_rows(void)
 }
 
 
-/* ---------- the lifted functions ---------- */
-
-/**
- * sub_00182240
- * Original: 0x00182240 - 0x001823D3 (403 bytes, 119 insns)
- * CC: cdecl, 0 params, returns int_or_void
- * Frame: fpo_leaf
- */
-void sub_00182240(void)
-{
-    RECOMP_ENTRY(0x00182240u);
-    int _flags = 0; /* fallback flag var */
-    uint32_t _fa = 0, _fb = 0;
-    int32_t _fas = 0, _fbs = 0;
-    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
-
-loc_00182240: ;
-    _fb = (uint32_t)(0x48) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    esp = esp - 0x48;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, 0 (32-bit) */
-    eax = MEM32(0x41CCD8);
-    PUSH32(esp, ebx);
-    ebx = 2;
-    MEM32(esp + 0x48) = eax;
-    PUSH32(esp, esi);
-    MEM8(esp + 0x44) = LO8(ebx);
-    MEM8(esp + 0x45) = LO8(ebx);
-    MEM8(esp + 0x46) = LO8(ebx);
-    MEM8(esp + 0x47) = LO8(ebx);
-    MEM8(esp + 0x48) = LO8(ebx);
-    MEM8(esp + 0x49) = LO8(ebx);
-    pt_rows();                                       /* Settings: */
-    if (pt_tabs() == 7) MEM8(esp + 0x4A) = LO8(ebx); /* Settings: a seventh */
-    if (CMP_EQ(_fa, _fb)) goto loc_00182278; /* je: equal / zero */
-
-loc_0018226F: ;
-    eax = ZX8(MEM8(edx + 1));
-    MEM8(esp + eax + 0x44) = 3;
-
-loc_00182278: ;
-    SET_LO8(eax, MEM8(edx + 1));
-    ecx = esp + 0x44;
-    MEM32(esp + 0x10) = ecx;
-    ecx = ZX8(LO8(eax));
-    MEM32(esp + 0x20) = ecx;
-    SET_LO8(ecx, MEM8(edx + 2));
-    esi = ZX8(LO8(ecx));
-    MEM32(esp + 0x24) = esi;
-    esi = MEM32(0xDA41C8);
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp esi, 1 (32-bit) */
-    MEM16(esp + 0x36) = LO16(ebx);
-    MEM16(esp + 0x38) = 0;
-    MEM32(esp + 0x28) = (uint32_t)pt_tabs();         /* Settings: was 6 */
-    if (CMP_NE(_fa, _fb)) goto loc_001822CE; /* jne: not equal / not zero */
-
-loc_001822B3: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 4 (8-bit) */
-    SET_LO16(ecx, LO16(ebx));
-    MEM16(esp + 0x3E) = LO16(ecx);
-    if (CMP_NE(_fa, _fb)) goto loc_0018232A; /* jne: not equal / not zero */
-
-loc_001822BF: ;
-    SET_LO8(eax, MEM8(0xDA420A));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(0) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 0 (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0018232A; /* je: equal / zero */
-
-loc_001822C8: ;
-    SET_LO16(ecx, 0x11);
-    goto loc_00182325;
-
-loc_001822CE: ;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fb = (uint32_t)(3) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp esi, 3 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001822D8; /* jne: not equal / not zero */
-
-loc_001822D3: ;
-    SET_LO16(ecx, LO16(esi));
-    goto loc_00182325;
-
-loc_001822D8: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), LO8(eax) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001822E2; /* je: equal / zero */
-
-loc_001822DC: ;
-    SET_LO16(ecx, 9);
-    goto loc_00182325;
-
-loc_001822E2: ;
-    _fa = (uint32_t)(MEM8(edx + 0xC)) & 0xFFu; _fb = (uint32_t)(0xFF) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(edx + 0xC), 0xFF (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001822EE; /* je: equal / zero */
-
-loc_001822E8: ;
-    SET_LO16(ecx, 5);
-    goto loc_00182325;
-
-loc_001822EE: ;
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00182322; /* je: equal / zero */
-
-loc_001822F2: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 4 (8-bit) */
-    SET_LO8(ecx, MEM8(0xDA420B));
-    SET_LO8(edx, MEM8(0xDA420A));
-    if (CMP_NE(_fa, _fb)) goto loc_00182322; /* jne: not equal / not zero */
-
-loc_00182302: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(LO8(edx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), LO8(edx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00182310; /* je: equal / zero */
-
-loc_00182306: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(0) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), 0 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00182310; /* jne: not equal / not zero */
-
-loc_0018230A: ;
-    SET_LO16(ecx, 0xB);
-    goto loc_00182325;
-
-loc_00182310: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 4 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00182322; /* jne: not equal / not zero */
-
-loc_00182314: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(LO8(edx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), LO8(edx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00182322; /* je: equal / zero */
-
-loc_00182318: ;
-    _fa = (uint32_t)(LO8(edx)) & 0xFFu; _fb = (uint32_t)(0) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(edx), 0 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00182322; /* jne: not equal / not zero */
-
-loc_0018231C: ;
-    SET_LO16(ecx, 0xC);
-    goto loc_00182325;
-
-loc_00182322: ;
-    SET_LO16(ecx, 0); /* xor self */
-    _fa = (uint32_t)(LO16(ecx)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* xor result */
-
-loc_00182325: ;
-    MEM16(esp + 0x3E) = LO16(ecx);
-
-loc_0018232A: ;
-    edx = esp + 8;
-    PUSH32(esp, edx);
-    MEM16(esp + 0x38) = (uint16_t)pt_tabs();         /* Settings: was 6 */
-    MEM32(esp + 0x30) = 0;
-    MEM16(esp + 0xC) = LO16(ecx);
-    MEM16(esp + 0xE) = LO16(ebx);
-    PUSH32(esp, 0x0018234Du); RECOMP_ABI_CALL(0x0020B1D0u, sub_0020B1D0); /* call 0x0020B1D0 */
-
-loc_0018234D: ;
-    eax = esp + 0x14;
-    PUSH32(esp, eax);
-    PUSH32(esp, 0x00182357u); RECOMP_ABI_CALL(0x0020CDA0u, sub_0020CDA0); /* call 0x0020CDA0 */
-
-loc_00182357: ;
-    ecx = MEM32(0xDA41E8);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    POP32(esp, esi);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 1 (32-bit) */
-    eax = MEM32(0x42A8E4);
-    POP32(esp, ebx);
-    if (CMP_NE(_fa, _fb)) goto loc_001823A3; /* jne: not equal / not zero */
-
-loc_0018236C: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test eax, ecx (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_0018237A; /* je: equal / zero */
-
-loc_00182370: ;
-    ecx = MEM32(0xDA4218);
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test ecx, eax (32-bit) */
-    if (TEST_NZ(_fa, _fb)) goto loc_001823C6; /* jne: not equal / not zero */
-
-loc_0018237A: ;
-    edx = MEM32(0xDA41E8);
-    ecx = MEM32(0xDA4218);
-    edx = edx | eax;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    ecx = ecx | eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    MEM32(0xDA41E8) = edx;
-    MEM32(0xDA4218) = ecx;
-    ecx = MEM32(esp + 0x44);
-    PUSH32(esp, 0x0018239Fu); RECOMP_ABI_CALL(0x00379C29u, sub_00379C29); /* call 0x00379C29 */
-
-loc_0018239F: ;
-    _fb = (uint32_t)(0x48) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 0x48;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    esp += 4; return; /* ret */
-
-loc_001823A3: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test eax, ecx (32-bit) */
-    ecx = MEM32(0x42A904);
-    if (TEST_Z(_fa, _fb)) goto loc_001823B3; /* je: equal / zero */
-
-loc_001823AD: ;
-    MEM32(0xDA41E8) = MEM32(0xDA41E8) & ecx;
-    _fa = (uint32_t)(MEM32(0xDA41E8)) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-
-loc_001823B3: ;
-    edx = MEM32(0xDA4218);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(edx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test eax, edx (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_001823C6; /* je: equal / zero */
-
-loc_001823BD: ;
-    eax = edx;
-    eax = eax & ecx;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    MEM32(0xDA4218) = eax;
-
-loc_001823C6: ;
-    ecx = MEM32(esp + 0x44);
-    PUSH32(esp, 0x001823CFu); RECOMP_ABI_CALL(0x00379C29u, sub_00379C29); /* call 0x00379C29 */
-
-loc_001823CF: ;
-    _fb = (uint32_t)(0x48) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 0x48;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    esp += 4; return; /* ret */
-
-}
-
-/**
- * sub_0020CDA0
- * Original: 0x0020CDA0 - 0x0020D618 (2168 bytes, 487 insns)
- * CC: cdecl, 0 params, returns int_or_void
- * Frame: standard_frame
- */
-void sub_0020CDA0(void)
-{
-    RECOMP_ENTRY(0x0020CDA0u);
-    uint32_t ebp = 0;
-    ebp = g_ebp;  /* prologue saves caller's frame */
-    int _flags = 0; /* fallback flag var */
-    uint32_t _fa = 0, _fb = 0;
-    int32_t _fas = 0, _fbs = 0;
-    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
-    #define fp_push(v) do { double _fp_value = (v); \
-        g_fp_top = (g_fp_top + 7u) & 7u; \
-        g_fp_stack[g_fp_top] = _fp_value; } while (0)
-    #define fp_pop() (g_fp_top = (g_fp_top + 1u) & 7u)
-    #define fp_top() g_fp_stack[g_fp_top]
-    #define fp_st(i) g_fp_stack[(g_fp_top + (i)) & 7u]
-    #define fp_st1() fp_st(1)
-
-loc_0020CDA0: ;
-    PUSH32(esp, ebp);
-    ebp = esp;
-    g_ebp = ebp; /* publish frame for frameless callees */
-    g_seh_ebp = ebp;
-    esp = esp & 0xFFFFFFF0u;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    _fb = (uint32_t)(0xA4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    esp = esp - 0xA4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    PUSH32(esp, ebx);
-    ebx = MEM32(ebp + 8);
-    PUSH32(esp, esi);
-    PUSH32(esp, edi);
-    eax = ebx;
-    esi = 0x8DB948;
-    MEM32(esp + 0x98) = 0x17B;
-    MEM32(esp + 0x9C) = 0x17A;
-    MEM32(esp + 0xA0) = 0x178;
-    MEM32(esp + 0xA4) = 0x17C;
-    MEM32(esp + 0xA8) = 0x179;
-    MEM32(esp + 0xAC) = 0x177;
-    MEM32(esp + 0x80) = 0x181;
-    MEM32(esp + 0x84) = 0x180;
-    MEM32(esp + 0x88) = 0x17E;
-    MEM32(esp + 0x8C) = 0x182;
-    MEM32(esp + 0x90) = 0x17F;
-    MEM32(esp + 0x94) = 0x17D;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020CE42u); RECOMP_ABI_CALL(0x0020C6F0u, sub_0020C6F0); /* call 0x0020C6F0 */
-
-loc_0020CE42: ;
-
-    esi = MEM32(0x8DB970);
-    esi++;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(esp + 0x54) = eax;
-    eax = MEM32(0x8DB844);
-    MEM32(0x8DB970) = esi;
-    ecx = ZX16(MEM16(ebx + 0x24));
-    edi = 0; /* xor self */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    MEM32(0x8DB8AC) = eax;
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, edi (32-bit) */
-    MEM32(0x8DB844) = edi;
-    if (CMP_BE(_fa, _fb)) goto loc_0020CE86; /* jbe: below or equal (unsigned <=) */
-
-loc_0020CE6F: ;
-    edx = MEM32(ebx);
-
-loc_0020CE71: ;
-    _fa = (uint32_t)(MEM8(edx + eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(edx + eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020CE81; /* jne: not equal / not zero */
-
-loc_0020CE77: ;
-    MEM32(0x8DB844) = 1;
-
-loc_0020CE81: ;
-    eax++;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, ecx (32-bit) */
-    if (CMP_B(_fa, _fb)) goto loc_0020CE71; /* jb: below (unsigned <) */
-
-loc_0020CE86: ;
-    _fa = (uint32_t)(MEM32(ebx + 0x10)) & 0xFFFFFFFFu; _fb = EXIT_TAB; /* Settings: Exit's row */
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0x10), 5 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020CE92; /* jne: not equal / not zero */
-
-loc_0020CE8C: ;
-    MEM32(0x8DB8B0) = edi;
-
-loc_0020CE92: ;
-    SET_LO16(ebx, MEM16(0x8DB962));
-    xmm1 = XMM_ZERO(); /* xorps self = zero */
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-    eax = MEM32(0x8DB934);
-    _fb = (uint32_t)(0x2C) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(ebx, LO16(ebx) + 0x2C);
-    _fa = (uint32_t)(LO16(ebx)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, edi (32-bit) */
-    MEMF(esp + 0x34) = xmm1.f[0]; /* movss */
-    xmm1 = XMM_SCALAR(MEMF(0x414BF4)); /* movss */
-    MEM32(esp + 0x10) = 0x16F;
-    MEM16(esp + 0x14) = 0x34;
-    MEM16(esp + 0x16) = LO16(ebx);
-    MEM16(esp + 0x18) = 0x1D6;
-    MEM8(esp + 0x1A) = 0;
-    MEM8(esp + 0x1B) = 1;
-    MEM8(esp + 0x1C) = 1;
-    MEM32(esp + 0x20) = edi;
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    MEMF(esp + 0x30) = xmm1.f[0]; /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_0020CF1B; /* jne: not equal / not zero */
-
-loc_0020CF0D: ;
-    xmm1 = XMM_SCALAR(MEMF(0x414AB4)); /* movss */
-    MEMF(esp + 0x2C) = xmm1.f[0]; /* movss */
-
-loc_0020CF1B: ;
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), 1 (32-bit) */
-    ecx = MEM32(0x8F7DFC);
-    if (CMP_NE(_fa, _fb)) goto loc_0020CF81; /* jne: not equal / not zero */
-
-loc_0020CF2A: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020CF81; /* jae: above or equal (unsigned >=) */
-
-loc_0020CF32: ;
-    eax = MEM32(0x8F7DF4);
-    esi = ecx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + eax;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = MEM32(0x8F7DF0);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edi);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    PUSH32(esp, edi);
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020CF53u); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020CF53: ;
-    ecx = MEM32(0x8F7DFC);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020CF79; /* je: equal / zero */
-
-loc_0020CF60: ;
-    eax = 0x1D6;
-    edx = 0; /* xor self */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020CF6Cu); RECOMP_ABI_CALL(0x00221170u, sub_00221170); /* call 0x00221170 */
-
-loc_0020CF6C: ;
-    ecx = MEM32(0x8F7DFC);
-    ecx++;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ecx;
-
-loc_0020CF79: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-
-loc_0020CF81: ;
-    xmm1 = XMM_ZERO(); /* xorps self = zero */
-    _fa = (uint32_t)(MEM32(0x8DB934)) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x8DB934), edi (32-bit) */
-    MEMF(esp + 0x34) = xmm1.f[0]; /* movss */
-    xmm1 = XMM_SCALAR(MEMF(0x414BF4)); /* movss */
-    MEM32(esp + 0x10) = 0x170;
-    MEM16(esp + 0x14) = 0x27C;
-    MEM16(esp + 0x16) = LO16(ebx);
-    MEM16(esp + 0x18) = 0x1D6;
-    MEM8(esp + 0x1A) = 0;
-    MEM8(esp + 0x1B) = 1;
-    MEM8(esp + 0x1C) = 1;
-    MEM32(esp + 0x20) = edi;
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    MEMF(esp + 0x30) = xmm1.f[0]; /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_0020CFF6; /* jne: not equal / not zero */
-
-loc_0020CFE8: ;
-    xmm1 = XMM_SCALAR(MEMF(0x414AB4)); /* movss */
-    MEMF(esp + 0x2C) = xmm1.f[0]; /* movss */
-
-loc_0020CFF6: ;
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), 1 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D058; /* jne: not equal / not zero */
-
-loc_0020CFFF: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D058; /* jae: above or equal (unsigned >=) */
-
-loc_0020D007: ;
-    edx = MEM32(0x8F7DF4);
-    ebx = MEM32(0x8F7DF0);
-    esi = ecx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edi);
-    PUSH32(esp, edi);
-    _fb = (uint32_t)(edx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + edx;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fb = (uint32_t)(ebx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + ebx;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D02Au); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D02A: ;
-    ecx = MEM32(0x8F7DFC);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D050; /* je: equal / zero */
-
-loc_0020D037: ;
-    eax = 0x1D6;
-    edx = 0; /* xor self */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D043u); RECOMP_ABI_CALL(0x00221170u, sub_00221170); /* call 0x00221170 */
-
-loc_0020D043: ;
-    ecx = MEM32(0x8F7DFC);
-    ecx++;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ecx;
-
-loc_0020D050: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-
-loc_0020D058: ;
-    xmm1 = XMM_ZERO(); /* xorps self = zero */
-    ebx = 0; /* xor self */
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    SET_LO16(ebx, MEM16(0x8DB962));
-    _fb = (uint32_t)(0x16) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(ebx, LO16(ebx) + 0x16);
-    _fa = (uint32_t)(LO16(ebx)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    eax = 1;
-    MEM32(0x8DB934) = eax;
-    MEM32(esp + 0x10) = 0x171;
-    MEM16(esp + 0x14) = LO16(edi);
-    MEM16(esp + 0x18) = 0x1CC;
-    MEM8(esp + 0x1A) = 0;
-    edx = ebx + -4;
-    MEM16(esp + 0x16) = LO16(edx);
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), eax (32-bit) */
-    MEM8(esp + 0x1B) = LO8(eax);
-    MEM8(esp + 0x1C) = LO8(eax);
-    MEM32(esp + 0x20) = edi;
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x30) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x34) = xmm1.f[0]; /* movss */
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    if (CMP_NE(_fa, _fb)) goto loc_0020D124; /* jne: not equal / not zero */
-
-loc_0020D0CD: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D124; /* jae: above or equal (unsigned >=) */
-
-loc_0020D0D5: ;
-    eax = MEM32(0x8F7DF4);
-    esi = ecx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + eax;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = MEM32(0x8F7DF0);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edi);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    PUSH32(esp, edi);
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D0F6u); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D0F6: ;
-    ecx = MEM32(0x8F7DFC);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D11C; /* je: equal / zero */
-
-loc_0020D103: ;
-    eax = 0x1CC;
-    edx = 0; /* xor self */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D10Fu); RECOMP_ABI_CALL(0x00221170u, sub_00221170); /* call 0x00221170 */
-
-loc_0020D10F: ;
-    ecx = MEM32(0x8F7DFC);
-    ecx++;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ecx;
-
-loc_0020D11C: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-
-loc_0020D124: ;
-    xmm1 = XMM_ZERO(); /* xorps self = zero */
-    eax = ebx + 0xA;
-    MEM16(esp + 0x16) = LO16(eax);
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), 1 (32-bit) */
-    MEMF(esp + 0x34) = xmm1.f[0]; /* movss */
-    xmm1 = XMM_SCALAR(MEMF(0x415E78)); /* movss */
-    MEM32(esp + 0x10) = 0x172;
-    MEM16(esp + 0x14) = 0xFF;
-    MEM16(esp + 0x18) = 0x1CC;
-    MEM8(esp + 0x1A) = 0;
-    MEM8(esp + 0x1B) = 1;
-    MEM8(esp + 0x1C) = 1;
-    MEM32(esp + 0x20) = edi;
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x30) = xmm0.f[0]; /* movss */
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    MEMF(esp + 0x24) = xmm1.f[0]; /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D1E6; /* jne: not equal / not zero */
-
-loc_0020D18F: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D1E6; /* jae: above or equal (unsigned >=) */
-
-loc_0020D197: ;
-    eax = MEM32(0x8F7DF4);
-    esi = ecx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + eax;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = MEM32(0x8F7DF0);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edi);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    PUSH32(esp, edi);
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D1B8u); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D1B8: ;
-    ecx = MEM32(0x8F7DFC);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D1DE; /* je: equal / zero */
-
-loc_0020D1C5: ;
-    eax = 0x1CC;
-    edx = 0; /* xor self */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D1D1u); RECOMP_ABI_CALL(0x00221170u, sub_00221170); /* call 0x00221170 */
-
-loc_0020D1D1: ;
-    ecx = MEM32(0x8F7DFC);
-    ecx++;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ecx;
-
-loc_0020D1DE: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-
-loc_0020D1E6: ;
-    eax = MEM32(0x43B490);
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x30) = xmm0.f[0]; /* movss */
-    xmm0 = XMM_ZERO(); /* xorps self = zero */
-    _fb = (uint32_t)(0x4A) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ebx = ebx + 0x4A;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 1 (32-bit) */
-    MEMF(esp + 0x34) = xmm0.f[0]; /* movss */
-    xmm0 = XMM_SCALAR(MEMF(0x415E78)); /* movss */
-    MEM32(esp + 0x10) = 0x173;
-    MEM16(esp + 0x14) = 0xFF;
-    MEM16(esp + 0x16) = LO16(ebx);
-    MEM16(esp + 0x18) = 0x1CC;
-    MEM8(esp + 0x1A) = 0;
-    MEM8(esp + 0x1B) = 1;
-    MEM8(esp + 0x1C) = 1;
-    MEM32(esp + 0x20) = edi;
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D29C; /* jne: not equal / not zero */
-
-loc_0020D252: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D29C; /* jae: above or equal (unsigned >=) */
-
-loc_0020D25A: ;
-    edx = MEM32(0x8F7DF4);
-    ebx = MEM32(0x8F7DF0);
-    esi = ecx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edi);
-    PUSH32(esp, edi);
-    _fb = (uint32_t)(edx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + edx;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fb = (uint32_t)(ebx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + ebx;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D27Du); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D27D: ;
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D29C; /* je: equal / zero */
-
-loc_0020D284: ;
-    ecx = MEM32(0x8F7DFC);
-    eax = 0x1CC;
-    edx = 0; /* xor self */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D296u); RECOMP_ABI_CALL(0x00221170u, sub_00221170); /* call 0x00221170 */
-
-loc_0020D296: ;
-    MEM32(0x8F7DFC) = MEM32(0x8F7DFC) + 1;
-    _fa = (uint32_t)(MEM32(0x8F7DFC)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-
-loc_0020D29C: ;
-    SET_LO16(eax, MEM16(0x8DB962));
-    SET_LO16(ecx, MEM16(0x977680));
-    _fb = (uint32_t)(0xA) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(eax, LO16(eax) + 0xA);
-    _fa = (uint32_t)(LO16(eax)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    MEM16(esp + 0x6A) = LO16(eax);
-    eax = 0x80FFFFFFu;
-    esi = esp + 0x58;
-    ebx = 0x8F7DF0;
-    MEM16(esp + 0x68) = LO16(edi);
-    MEM16(esp + 0x6C) = LO16(ecx);
-    MEM16(esp + 0x6E) = 0x17;
-    MEM8(esp + 0x74) = 0;
-    MEM32(esp + 0x78) = edi;
-    MEM16(esp + 0x70) = LO16(edi);
-    MEM32(esp + 0x5C) = 0xFFFFFF;
-    MEM32(esp + 0x60) = eax;
-    MEM32(esp + 0x64) = eax;
-    MEM32(esp + 0x7C) = 1;
-    MEM32(esp + 0x58) = eax;
-    MEM16(esp + 0x72) = 0x1CB;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D307u); RECOMP_ABI_CALL(0x00222250u, sub_00222250); /* call 0x00222250 */
-
-loc_0020D307: ;
-    SET_LO16(eax, MEM16(0x8DB962));
-    ecx = MEM32(ebp + 8);
-    _fb = (uint32_t)(MEM16(0x43A038)) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(eax, LO16(eax) + MEM16(0x43A038));
-    _fa = (uint32_t)(LO16(eax)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    edi = 0; /* xor self */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(MEM16(ecx + 0x24)) & 0xFFFFu; _fb = (uint32_t)(LO16(edi)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(ecx + 0x24), LO16(edi) (16-bit) */
-    if (CMP_BE(_fa, _fb)) goto loc_0020D5EA; /* jbe: below or equal (unsigned <=) */
-
-loc_0020D323: ;
-    xmm0 = XMM_ZERO(); /* xorps self = zero */
-    ebx = MEM32(0x8F7DFC);
-    MEMF(esp + 0x34) = xmm0.f[0]; /* movss */
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-    MEM16(esp + 0x16) = LO16(eax);
-    MEM8(esp + 0x1B) = 1;
-    MEM8(esp + 0x1C) = 1;
-    MEM32(esp + 0x20) = edi;
-    MEM32(esp + 0x38) = 0xFFFFFFFFu;
-    MEMF(esp + 0x30) = xmm0.f[0]; /* movss */
-    MEM8(esp + 0x1A) = 0x10;
-    MEM32(esp + 0x40) = 0x8DB980;
-    MEM32(esp + 0x4C) = 0x38;
-    goto loc_0020D380;
-
-loc_0020D372: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-    /* nop */
-
-loc_0020D380: ;
-    eax = MEM32(ecx + 0x10);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, edi (32-bit) */
-    MEMF(esp + 0x48) = xmm0.f[0]; /* movss */
-    MEM32(esp + 0x3C) = 0;
-    if (CMP_NE(_fa, _fb)) goto loc_0020D39D; /* jne: not equal / not zero */
-
-loc_0020D395: ;
-    MEMF(esp + 0x44) = xmm0.f[0]; /* movss */
-    goto loc_0020D3BD;
-
-loc_0020D39D: ;
-    ecx = MEM32(0x8DB844);
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0 (32-bit) */
-    xmm0 = XMM_SCALAR(MEMF(0x414BF4)); /* movss */
-    MEMF(esp + 0x44) = xmm0.f[0]; /* movss */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D3C3; /* je: equal / zero */
-
-loc_0020D3B5: ;
-    xmm0 = XMM_SCALAR(MEMF(0x414BB4)); /* movss */
-
-loc_0020D3BD: ;
-    MEMF(esp + 0x48) = xmm0.f[0]; /* movss */
-
-loc_0020D3C3: ;
-    _fa = (uint32_t)(MEM32(esp + 0x4C)) & 0xFFFFFFFFu; _fb = (uint32_t)(0x38) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(esp + 0x4C), 0x38 (32-bit) */
-    if (CMP_BE(_fa, _fb)) goto loc_0020D3EC; /* jbe: below or equal (unsigned <=) */
-
-loc_0020D3CA: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, edi (32-bit) */
-    if (CMP_B(_fa, _fb)) goto loc_0020D3EC; /* jb: below (unsigned <) */
-
-loc_0020D3CE: ;
-    edx = (uint32_t)(int32_t)SMEM16(0x43A03C);
-    MEM32(esp + 0x3C) = edx;
-    fp_push((double)SMEM32(esp + 0x3C)); /* fild */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMD(0x415E70)); /* fmul qword ptr [0x415e70] */
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D3E8u); RECOMP_ABI_CALL(0x0036FDB8u, sub_0036FDB8); /* call 0x0036FDB8 */
-
-loc_0020D3E8: ;
-    MEM32(esp + 0x3C) = eax;
-
-loc_0020D3EC: ;
-    eax = pt_tabs() == 7 && edi == PT_TAB ? PT_SPRITE : MEM32(esp + (pt_tabs() == 7 && edi == 6 ? 5 : edi) * 4 + 0x98); /* Settings: */
-    ecx = MEM32(esp + 0x40);
-    SET_LO16(edx, (uint16_t)pt_tab_x((int)edi, (int16_t)MEM16(ecx))); /* Settings: */
-    _fb = (uint32_t)(MEM16(esp + 0x3C)) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(edx, LO16(edx) + MEM16(esp + 0x3C));
-    _fa = (uint32_t)(LO16(edx)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    xmm0 = XMM_SCALAR(MEMF(esp + 0x48)); /* movss */
-    MEM32(esp + 0x10) = eax;
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), 1 (32-bit) */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    xmm0 = XMM_SCALAR(MEMF(esp + 0x44)); /* movss */
-    MEM16(esp + 0x14) = LO16(edx);
-    MEM16(esp + 0x18) = 0x1CD;
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    if (pt_tabs() == 7) { MEMF(esp + 0x24) *= PT_SCALE; MEMF(esp + 0x28) *= PT_SCALE; } /* Settings: */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D4C8; /* jne: not equal / not zero */
-
-loc_0020D43A: ;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D4C8; /* jae: above or equal (unsigned >=) */
-
-loc_0020D446: ;
-    ecx = MEM32(0x8F7DF4);
-    esi = ebx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + ecx;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    ecx = ebx;
-    ebx = MEM32(0x8F7DF0);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, 0);
-    PUSH32(esp, 0);
-    _fb = (uint32_t)(ebx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + ebx;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D46Du); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D46D: ;
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D4C2; /* je: equal / zero */
-
-loc_0020D474: ;
-    esi = MEM32(0xC0CF14);
-    eax = MEM32(0x8F7DFC);
-    edx = MEM32(esi + 4);
-    ecx = esp + 0x50;
-    PUSH32(esp, ecx);
-    eax = eax << 0x11;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, edx);
-    eax = eax | 0x734;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    PUSH32(esp, esi);
-    MEM32(esp + 0x5C) = eax;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D49Au); RECOMP_ABI_CALL(0x00222DB0u, sub_00222DB0); /* call 0x00222DB0 */
-
-loc_0020D49A: ;
-    ecx = 1;
-    edx = 0xC0CF10;
-    ebx = eax;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D4ABu); RECOMP_ABI_CALL(0x00222DE0u, sub_00222DE0); /* call 0x00222DE0 */
-
-loc_0020D4AB: ;
-    MEM32(esi + 4) = ebx;
-    eax = MEM32(ebx + 4);
-    MEM32(eax) = ebx;
-    ebx = MEM32(0x8F7DFC);
-    ebx++;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ebx;
-    goto loc_0020D4C8;
-
-loc_0020D4C2: ;
-    ebx = MEM32(0x8F7DFC);
-
-loc_0020D4C8: ;
-    eax = MEM32(0x8DB844);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D5C1; /* jne: not equal / not zero */
-
-loc_0020D4D5: ;
-    ecx = MEM32(ebp + 8);
-    _fa = (uint32_t)(MEM32(ecx + 0x10)) & 0xFFFFFFFFu; _fb = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ecx + 0x10), edi (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D5C1; /* jne: not equal / not zero */
-
-loc_0020D4E1: ;
-    eax = MEM32(esp + 0x40);
-    SET_LO16(ecx, (uint16_t)pt_tab_x((int)edi, (int16_t)MEM16(eax))); /* Settings: */
-    _fb = (uint32_t)(MEM16(esp + 0x3C)) & 0xFFFFu; _fbs = (int32_t)(int16_t)(_fb); /* add source, before the write */
-    SET_LO16(ecx, LO16(ecx) + MEM16(esp + 0x3C));
-    _fa = (uint32_t)(LO16(ecx)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa); /* add result */
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-    _fa = (uint32_t)(MEM32(0x43B490)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0x43B490), 1 (32-bit) */
-    edx = pt_tabs() == 7 && edi == PT_TAB ? PT_SPRITE + 1 : MEM32(esp + (pt_tabs() == 7 && edi == 6 ? 5 : edi) * 4 + 0x80); /* Settings: */
-    MEMF(esp + 0x2C) = xmm0.f[0]; /* movss */
-    xmm0 = XMM_SCALAR(MEMF(esp + 0x44)); /* movss */
-    MEM32(esp + 0x10) = edx;
-    MEM16(esp + 0x14) = LO16(ecx);
-    MEM16(esp + 0x18) = 0x1CE;
-    MEMF(esp + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esp + 0x24) = xmm0.f[0]; /* movss */
-    if (pt_tabs() == 7) { MEMF(esp + 0x24) *= PT_SCALE; MEMF(esp + 0x28) *= PT_SCALE; } /* Settings: */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D5C1; /* jne: not equal / not zero */
-
-loc_0020D531: ;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fb = (uint32_t)(MEM32(0x8F7DF8)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebx, MEM32(0x8F7DF8) (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_0020D5C1; /* jae: above or equal (unsigned >=) */
-
-loc_0020D53D: ;
-    ecx = MEM32(0x8F7DF4);
-    esi = ebx;
-    esi = (uint32_t)((int32_t)esi * (int32_t)0x70);
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + ecx;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    ecx = ebx;
-    ebx = MEM32(0x8F7DF0);
-    ecx = ecx << 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, 0);
-    PUSH32(esp, 0);
-    _fb = (uint32_t)(ebx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + ebx;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = esp + 0x18;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D564u); RECOMP_ABI_CALL(0x002216B0u, sub_002216B0); /* call 0x002216B0 */
-
-loc_0020D564: ;
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0020D5BB; /* je: equal / zero */
-
-loc_0020D56B: ;
-    esi = MEM32(0xC0CF14);
-    edx = MEM32(0x8F7DFC);
-    ecx = MEM32(esi + 4);
-    eax = esp + 0x50;
-    PUSH32(esp, eax);
-    edx = edx << 0x11;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    PUSH32(esp, ecx);
-    edx = edx | 0x738;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    PUSH32(esp, esi);
-    MEM32(esp + 0x5C) = edx;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D593u); RECOMP_ABI_CALL(0x00222DB0u, sub_00222DB0); /* call 0x00222DB0 */
-
-loc_0020D593: ;
-    ecx = 1;
-    edx = 0xC0CF10;
-    ebx = eax;
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D5A4u); RECOMP_ABI_CALL(0x00222DE0u, sub_00222DE0); /* call 0x00222DE0 */
-
-loc_0020D5A4: ;
-    MEM32(esi + 4) = ebx;
-    edx = MEM32(ebx + 4);
-    MEM32(edx) = ebx;
-    ebx = MEM32(0x8F7DFC);
-    ebx++;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    MEM32(0x8F7DFC) = ebx;
-    goto loc_0020D5C1;
-
-loc_0020D5BB: ;
-    ebx = MEM32(0x8F7DFC);
-
-loc_0020D5C1: ;
-    ecx = MEM32(esp + 0x4C);
-    esi = MEM32(esp + 0x40);
-    eax = 2;
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    ecx = ecx + eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    MEM32(esp + 0x4C) = ecx;
-    ecx = MEM32(ebp + 8);
-    _fb = (uint32_t)(eax) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esi = esi + eax;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = ZX16(MEM16(ecx + 0x24));
-    edi++;
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, eax (32-bit) */
-    MEM32(esp + 0x40) = esi;
-    if (CMP_B(_fa, _fb)) goto loc_0020D372; /* jb: below (unsigned <) */
-
-loc_0020D5EA: ;
-    _fa = (uint32_t)(MEM32(ecx + 0x10)) & 0xFFFFFFFFu; _fb = (uint32_t)(2) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ecx + 0x10), 2 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0020D60D; /* jne: not equal / not zero */
-
-loc_0020D5F0: ;
-    PUSH32(esp, ecx);
-    PUSH32(esp, 0x8DB948);
-    g_ebp = ebp; /* frame stays current across calls */
-    g_seh_ebp = ebp;
-    PUSH32(esp, 0x0020D5FBu); RECOMP_ABI_CALL(0x00214750u, sub_00214750); /* call 0x00214750 */
-
-loc_0020D5FB: ;
-    ecx = MEM32(esp + 0x5C);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    ecx = ecx | eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    eax = ecx;
-    POP32(esp, edi);
-    POP32(esp, esi);
-    POP32(esp, ebx);
-    esp = ebp;
-    POP32(esp, ebp);
-    { uint32_t r_ = eax; kc_tab_keys(); eax = r_; }   /* Settings: Q and E on the keyboard */
-    esp += 4; return; /* ret */
-
-loc_0020D60D: ;
-    eax = MEM32(esp + 0x54);
-    POP32(esp, edi);
-    POP32(esp, esi);
-    POP32(esp, ebx);
-    esp = ebp;
-    POP32(esp, ebp);
-    { uint32_t r_ = eax; kc_tab_keys(); eax = r_; }   /* Settings: Q and E on the keyboard */
-    esp += 4; return; /* ret */
-
-    #undef fp_push
-    #undef fp_pop
-    #undef fp_top
-    #undef fp_st
-    #undef fp_st1
-}
-
-/**
- * sub_0021A960
- * Original: 0x0021A960 - 0x0021A9A9 (73 bytes, 35 insns)
- * CC: cdecl, 0 params, returns int_or_void
- * Frame: fpo_leaf
- */
-void sub_0021A960(void)
-{
-    RECOMP_ENTRY(0x0021A960u);
-    int _flags = 0; /* fallback flag var */
-    uint32_t _fa = 0, _fb = 0;
-    int32_t _fas = 0, _fbs = 0;
-    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
-
-loc_0021A960: ;
-    /* Settings: our sprites. */
-    if ((eax & 0xFFFF) >= PT_SPRITE && (eax & 0xFFFF) < PT_SPRITE + PT_N && s_ready == 1) {
-        eax = s_defs + ((eax & 0xFFFF) - PT_SPRITE) * 0x18;
-        esp += 4; return;
-    }
-    if ((eax & 0xFFFF) == DLG_SPRITE && s_dlg_def) {   /* Settings: the Are you sure? box */
-        eax = s_dlg_def;
-        esp += 4; return;
-    }
-    if ((eax & 0xFFFF) == OV_SPRITE && s_ov_def) {     /* Settings: the Controls panel */
-        eax = s_ov_def;
-        esp += 4; return;
-    }
-    if ((eax & 0xFFFF) >= CP_SPRITE && (eax & 0xFFFF) < CP_SPRITE + 3 && s_cp_def[(eax & 0xFFFF) - CP_SPRITE]) {
-        eax = s_cp_def[(eax & 0xFFFF) - CP_SPRITE];      /* Settings: an extra costume's picture */
-        esp += 4; return;
-    }
-    if ((eax & 0xFFFF) >= TK_SPRITE && (eax & 0xFFFF) < TK_SPRITE + 2 && s_tk_defs) {   /* Settings: Q, E */
-        eax = s_tk_defs + ((eax & 0xFFFF) - TK_SPRITE) * 0x18;
-        esp += 4; return;
-    }
-    PUSH32(esp, esi);
-    esi = eax;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp esi, 0 (32-bit) */
-    if (CMP_GE(_fas, _fbs)) goto loc_0021A96B; /* jge: greater or equal (signed >=) */
-
-loc_0021A967: ;
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    POP32(esp, esi);
-    esp += 4; return; /* ret */
-
-loc_0021A96B: ;
-    eax = 0x452A6C;
-    PUSH32(esp, edi);
-
-loc_0021A971: ;
-    ecx = MEM32(eax + -32);
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0021A98A; /* je: equal / zero */
-
-loc_0021A978: ;
-    edx = MEM32(eax);
-    ecx = ZX16(LO16(esi));
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edx, ecx (32-bit) */
-    if (CMP_A(_fa, _fb)) goto loc_0021A98A; /* ja: above (unsigned >) */
-
-loc_0021A981: ;
-    edi = MEM32(eax + 4);
-    _fb = (uint32_t)(edx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    edi = edi + edx;
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, ecx (32-bit) */
-    if (CMP_A(_fa, _fb)) goto loc_0021A999; /* ja: above (unsigned >) */
-
-loc_0021A98A: ;
-    _fb = (uint32_t)(0x34) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    eax = eax + 0x34;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x45A7F4) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0x45A7F4 (32-bit) */
-    if (CMP_L(_fas, _fbs)) goto loc_0021A971; /* jl: less (signed <) */
-
-loc_0021A994: ;
-    POP32(esp, edi);
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    POP32(esp, esi);
-    esp += 4; return; /* ret */
-
-loc_0021A999: ;
-    ecx = MEM32(eax);
-    edx = MEM32(eax + -16);
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    esi = esi - ecx;
-    _fa = (uint32_t)(esi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    ecx = esi + esi * 2;
-    POP32(esp, edi);
-    eax = edx + ecx * 8;
-    POP32(esp, esi);
-    esp += 4; return; /* ret */
-
-}
-
-/**
- * sub_001805C0
- * Original: 0x001805C0 - 0x00180DA5 (2021 bytes, 512 insns)
- * CC: cdecl, 0 params, returns int_or_void
- * Frame: fpo_leaf
- */
-void sub_001805C0(void)
-{
-    RECOMP_ENTRY(0x001805C0u);
-    ngb_menu_mark();                                 /* Settings: a menu is up */
-    {
-        void ngb_aspect_menu_running(void);         /* src/pc_menu.c: the menus' 16:9 mode */
-        ngb_aspect_menu_running();
-    }
-    uint32_t ebp = 0;
-    ebp = g_ebp;  /* frameless: caller's frame */
-    int _flags = 0; /* fallback flag var */
-    uint32_t _fa = 0, _fb = 0;
-    int32_t _fas = 0, _fbs = 0;
-    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
-    ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
-
-loc_001805C0: ;
-    PUSH32(esp, ecx);
-    PUSH32(esp, ebx);
-    PUSH32(esp, esi);
-    esi = MEM32(esp + 0x10);
-    SET_LO8(eax, MEM8(esi + 0x13));
-    ebx = 0; /* xor self */
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    MEM32(esp + 8) = ebx;
-    if (CMP_EQ(_fa, _fb)) goto loc_001805F1; /* je: equal / zero */
-
-loc_001805D4: ;
-    SET_LO8(eax, MEM8(esi + 0x11));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001805E0; /* je: equal / zero */
-
-loc_001805DB: ;
-    SET_LO8(eax, LO8(eax) - 1);
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fb = (_fa == 0x7Fu); /* dec result/SF/OF; CF unchanged */
-    MEM8(esi + 0x11) = LO8(eax);
-
-loc_001805E0: ;
-    _fa = (uint32_t)(MEM8(esi + 0x11)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 0x11), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001805F1; /* jne: not equal / not zero */
-
-loc_001805E5: ;
-    eax = MEM32(esi + 0x18);
-    eax = eax & 0xFFFFFFFCu;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    MEM8(esi + 0x13) = LO8(ebx);
-    MEM32(esi + 0x18) = eax;
-
-loc_001805F1: ;
-    _fa = (uint32_t)(MEM32(esi + 0x18)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(esi + 0x18), ebx (32-bit) */
-    PUSH32(esp, ebp);
-    PUSH32(esp, edi);
-    if (CMP_EQ(_fa, _fb)) goto loc_001806E2; /* je: equal / zero */
-
-loc_001805FC: ;
-    ebp = MEM32(0xDA4218);
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFF00u) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test ebp, 0xFFFFFF00u (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_00180632; /* je: equal / zero */
-
-loc_0018060A: ;
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80000000u) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebp, 0x80000000u (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180616: ;
-    SET_LO8(eax, MEM8(esi + 1));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180632; /* je: equal / zero */
-
-loc_0018061D: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180625: ;
-    _fa = (uint32_t)(MEM8(0xDA420A)) & 0xFFu; _fb = (uint32_t)(0x10) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA420A), 0x10 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180632: ;
-    eax = MEM32(0xDA3E40);
-    edi = 0; /* xor self */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xA) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0xA (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018066E; /* jne: not equal / not zero */
-
-loc_0018063E: ;
-    _fa = (uint32_t)(MEM32(0xDA4810)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA4810), ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0018066E; /* je: equal / zero */
-
-loc_00180646: ;
-    ecx = 9;
-    PUSH32(esp, 0x00180650u); RECOMP_ABI_CALL(0x000324C0u, sub_000324C0); /* call 0x000324C0 */
-
-loc_00180650: ;
-    ecx = ZX8(MEM8(0xDB932E));
-    ecx = (uint32_t)((int32_t)ecx * (int32_t)0x78);
-    edx = MEM32(ecx + 0xD219A8);
-    eax = eax | 0x220;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test edx, eax (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_0018066E; /* je: equal / zero */
-
-loc_00180669: ;
-    edi = 1;
-
-loc_0018066E: ;
-    eax = MEM32(0x42A8CC);
-    PUSH32(esp, 0x00180678u); RECOMP_ABI_CALL(0x0017CDE0u, sub_0017CDE0); /* call 0x0017CDE0 */
-
-loc_00180678: ;
-    _fa = (uint32_t)(MEM32(0xDA41C0)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA41C0), 1 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180685: ;
-    SET_LO8(ecx, MEM8(esi + 1));
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), 3 (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0018069A; /* je: equal / zero */
-
-loc_0018068D: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), 4 (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_0018069A; /* je: equal / zero */
-
-loc_00180692: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_0018069A: ;
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001806B2; /* jne: not equal / not zero */
-
-loc_0018069E: ;
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(0x7FFFFFFF) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test ebp, 0x7FFFFFFF (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_001806B2; /* je: equal / zero */
-
-loc_001806A6: ;
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test ebp, 1 (32-bit) */
-    if (TEST_NZ(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_001806B2: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(8) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 8 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001806BF; /* je: equal / zero */
-
-loc_001806B7: ;
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180CBC; /* je: equal / zero */
-
-loc_001806BF: ;
-    MEM8(esi + 0xD) = 1;
-    MEM32(0xDA421C) = 0xFFFFFFFFu;
-    _fa = (uint32_t)(MEM8(esi + 1)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 1), 4 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001806E2; /* jne: not equal / not zero */
-
-loc_001806D3: ;
-    _fa = (uint32_t)(MEM8(0xDA420A)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA420A), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001806E2; /* je: equal / zero */
-
-loc_001806DB: ;
-    MEM8(0xDA420A) = 0x80;
-
-loc_001806E2: ;
-    _fa = (uint32_t)(MEM32(0xDA41C0)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA41C0), ebx (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018097B; /* jne: not equal / not zero */
-
-loc_001806EE: ;
-    SET_LO8(edx, MEM8(esi + 2));
-    _fa = (uint32_t)(LO8(edx)) & 0xFFu; _fb = (uint32_t)(MEM8(esi + 1)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(edx), MEM8(esi + 1) (8-bit) */
-    xmm0 = XMM_ZERO(); /* xorps self = zero */
-    if (CMP_EQ(_fa, _fb)) goto loc_0018078B; /* je: equal / zero */
-
-loc_001806FD: ;
-    MEM8(0xDA4201) = LO8(ebx);
-    MEM8(0xDA4202) = LO8(ebx);
-    MEM8(0xDA4203) = LO8(ebx);
-    MEM8(0xDA4204) = LO8(ebx);
-    MEM16(0xDA4206) = LO16(ebx);
-    MEM16(0xDA4208) = LO16(ebx);
-    MEM8(0xDA420A) = LO8(ebx);
-    MEM8(0xDA420B) = LO8(ebx);
-    MEM8(0xDA4214) = LO8(ebx);
-    MEMF(0xDA4220) = xmm0.f[0]; /* movss */
-    MEMF(0xDA4224) = xmm0.f[0]; /* movss */
-    SET_LO8(eax, MEM8(esi + 1));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    MEM8(0xDA2A61) = LO8(ebx);
-    if (CMP_NE(_fa, _fb)) goto loc_00180761; /* jne: not equal / not zero */
-
-loc_00180752: ;
-    SET_LO8(ebx, MEM8(0xBBBA40));
-    PUSH32(esp, 0x0018075Du); RECOMP_ABI_CALL(0x00184360u, sub_00184360); /* call 0x00184360 */
-
-loc_0018075D: ;
-    ebx = 0; /* xor self */
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    goto loc_0018078B;
-
-loc_00180761: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(1) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 1 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018076C; /* jne: not equal / not zero */
-
-loc_00180765: ;
-    PUSH32(esp, 0x0018076Au); RECOMP_ABI_CALL(0x00184400u, sub_00184400); /* call 0x00184400 */
-
-loc_0018076A: ;
-    goto loc_0018078B;
-
-loc_0018076C: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(2) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 2 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180777; /* jne: not equal / not zero */
-
-loc_00180770: ;
-    PUSH32(esp, 0x00180775u); RECOMP_ABI_CALL(0x001844C0u, sub_001844C0); /* call 0x001844C0 */
-
-loc_00180775: ;
-    goto loc_0018078B;
-
-loc_00180777: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018078B; /* jne: not equal / not zero */
-
-loc_0018077B: ;
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    SET_LO8(eax, MEM8(0xDA3E44));
-    PUSH32(esp, eax);
-    PUSH32(esp, 0x00180788u); RECOMP_ABI_CALL(0x00184550u, sub_00184550); /* call 0x00184550 */
-
-loc_00180788: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-
-loc_0018078B: ;
-    _fa = (uint32_t)(MEM8(esi + 0xD)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 0xD), LO8(ebx) (8-bit) */
-    edi = MEM32(esi + 0x28);
-    if (CMP_EQ(_fa, _fb)) goto loc_001807A2; /* je: equal / zero */
-
-loc_00180793: ;
-    MEM8(esi + 0xD) = LO8(ebx);
-    ecx = ZX8(MEM8(edi + 8));
-    MEM32(esi + 0x1C) = ecx;
-    goto loc_0018094B;
-
-loc_001807A2: ;
-    SET_LO8(eax, MEM8(esi + 0xC));
-    ebp = 0; /* xor self */
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(0xFF) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 0xFF (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180816; /* jne: not equal / not zero */
-
-loc_001807AB: ;
-    _fa = (uint32_t)(MEM8(esi + 1)) & 0xFFu; _fb = EXIT_TAB & 0xFFu; /* Settings: Exit's row */
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 1), Exit's */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180816; /* je: equal / zero */
-
-loc_001807B1: ;
-    eax = MEM32(0x42A5E0);
-    PUSH32(esp, 0x001807BBu); RECOMP_ABI_CALL(0x0017CDE0u, sub_0017CDE0); /* call 0x0017CDE0 */
-
-loc_001807BB: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(7) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 7 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180816; /* jne: not equal / not zero */
-
-loc_001807C0: ;
-    edx = MEM32(esi + 0x2C);
-    SET_LO8(eax, MEM8(edx + 1));
-    MEM8(esi + 0xC) = LO8(eax);
-    MEM8(0xDA4201) = LO8(ebx);
-    MEM8(0xDA4202) = LO8(ebx);
-    MEM8(0xDA4203) = LO8(ebx);
-    MEM8(0xDA4204) = LO8(ebx);
-    MEM16(0xDA4206) = LO16(ebx);
-    MEM16(0xDA4208) = LO16(ebx);
-    MEM8(0xDA420A) = LO8(ebx);
-    MEM8(0xDA420B) = LO8(ebx);
-    MEM8(0xDA4214) = LO8(ebx);
-    MEMF(0xDA4220) = xmm0.f[0]; /* movss */
-    MEMF(0xDA4224) = xmm0.f[0]; /* movss */
-    ebp = 1;
-
-loc_00180816: ;
-    SET_LO8(eax, MEM8(esi + 0xC));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(0xFF) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 0xFF (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180CBC; /* je: equal / zero */
-
-loc_00180821: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(1) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 1 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018093C; /* jne: not equal / not zero */
-
-loc_00180829: ;
-    eax = MEM32(esi + 0x2C);
-    SET_LO8(eax, MEM8(eax + 3));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018083C; /* jne: not equal / not zero */
-
-loc_00180833: ;
-    _fa = (uint32_t)(MEM16(0xDA2C60)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA2C60), LO16(ebx) (16-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180856; /* je: equal / zero */
-
-loc_0018083C: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 4 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180849; /* jne: not equal / not zero */
-
-loc_00180840: ;
-    _fa = (uint32_t)(MEM16(0xDA3D86)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA3D86), LO16(ebx) (16-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180856; /* je: equal / zero */
-
-loc_00180849: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(6) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 6 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180861; /* jne: not equal / not zero */
-
-loc_0018084D: ;
-    _fa = (uint32_t)(MEM16(0xDA2B02)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA2B02), LO16(ebx) (16-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180861; /* jne: not equal / not zero */
-
-loc_00180856: ;
-    MEM32(0xDA41C0) = ebx;
-    goto loc_00180CBC;
-
-loc_00180861: ;
-    SET_LO8(ecx, MEM8(esi + 2));
-    _fa = (uint32_t)(LO8(ecx)) & 0xFFu; _fb = (uint32_t)(MEM8(esi + 1)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(ecx), MEM8(esi + 1) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180878; /* jne: not equal / not zero */
-
-loc_00180869: ;
-    PUSH32(esp, 0x40);
-    PUSH32(esp, 6);
-    PUSH32(esp, 0x00180872u); RECOMP_ABI_CALL(0x001E3400u, sub_001E3400); /* call 0x001E3400 */
-
-loc_00180872: ;
-    xmm0 = XMM_ZERO(); /* xorps self = zero */
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-
-loc_00180878: ;
-    SET_LO8(edx, MEM8(esi + 0xC));
-    eax = MEM32(esi + 0x2C);
-    MEM8(esi) = LO8(edx);
-    ecx = MEM32(0xDA41C0);
-    ecx++;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebp, ebx (32-bit) */
-    MEM32(0xDA41C0) = ecx;
-    SET_LO8(eax, MEM8(eax + 3));
-    MEM8(0xDA4200) = LO8(eax);
-    MEM8(0xDA4201) = LO8(ebx);
-    MEM8(0xDA4202) = LO8(ebx);
-    MEM8(0xDA4203) = LO8(ebx);
-    MEM8(0xDA4204) = LO8(ebx);
-    MEM16(0xDA4206) = LO16(ebx);
-    MEM16(0xDA4208) = LO16(ebx);
-    MEM8(0xDA420A) = LO8(ebx);
-    MEM8(0xDA420B) = LO8(ebx);
-    MEM8(0xDA4214) = LO8(ebx);
-    MEM8(0xDA4211) = 1;
-    MEM32(0xDA4218) = 2;
-    MEM8(0xDA4213) = 1;
-    MEM8(0xDA420D) = LO8(ebx);
-    MEMF(0xDA4220) = xmm0.f[0]; /* movss */
-    MEMF(0xDA4224) = xmm0.f[0]; /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180903: ;
-    SET_LO8(eax, MEM8(esi + 1));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018091C; /* jne: not equal / not zero */
-
-loc_0018090A: ;
-    SET_LO8(ebx, MEM8(0xBBBA40));
-    PUSH32(esp, 0x00180915u); RECOMP_ABI_CALL(0x00184360u, sub_00184360); /* call 0x00184360 */
-
-loc_00180915: ;
-    ebx = 0; /* xor self */
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    goto loc_00180CBC;
-
-loc_0018091C: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(1) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 1 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0018092A; /* jne: not equal / not zero */
-
-loc_00180920: ;
-    PUSH32(esp, 0x00180925u); RECOMP_ABI_CALL(0x00184400u, sub_00184400); /* call 0x00184400 */
-
-loc_00180925: ;
-    goto loc_00180CBC;
-
-loc_0018092A: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(2) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 2 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180C7A; /* jne: not equal / not zero */
-
-loc_00180932: ;
-    PUSH32(esp, 0x00180937u); RECOMP_ABI_CALL(0x001844C0u, sub_001844C0); /* call 0x001844C0 */
-
-loc_00180937: ;
-    goto loc_00180CBC;
-
-loc_0018093C: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(7) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 7 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180944: ;
-    edx = ZX8(MEM8(edi + 8));
-    MEM32(esi + 0x1C) = edx;
-
-loc_0018094B: ;
-    edx = MEM32(0xDA41E8);
-    ecx = MEM32(0xDA4218);
-    eax = 0x7FFFFFFF;
-    edx = edx & eax;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ecx = ecx & eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    MEM32(0xDA41C8) = 3;
-    MEM32(0xDA41E8) = edx;
-    MEM32(0xDA4218) = ecx;
-    goto loc_00180CBC;
-
-loc_0018097B: ;
-    eax = MEM32(0xDA421C);
-    ecx = MEM32(0xDA3E40);
-    ebp = 0; /* xor self */
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFF) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0xFF (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_001809B4; /* je: equal / zero */
-
-loc_0018098F: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(4) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 4 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180999; /* je: equal / zero */
-
-loc_00180994: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(9) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 9 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001809C2; /* jne: not equal / not zero */
-
-loc_00180999: ;
-    eax = ZX8(MEM8(0xDB932E));
-    eax = (uint32_t)((int32_t)eax * (int32_t)0x78);
-    _fa = (uint32_t)(MEM32(eax + 0xD219A8)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFF30) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test MEM32(eax + 0xD219A8), 0xFF30 (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_001809C2; /* je: equal / zero */
-
-loc_001809AF: ;
-    ebp = 1;
-
-loc_001809B4: ;
-    MEM8(esi + 0xD) = 1;
-    MEM32(0xDA421C) = 0xFFFFFFFFu;
-
-loc_001809C2: ;
-    _fa = (uint32_t)(MEM8(esi + 0xD)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 0xD), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180A8B; /* je: equal / zero */
-
-loc_001809CB: ;
-    edi = 0; /* xor self */
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0xA) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0xA (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_001809FD; /* jne: not equal / not zero */
-
-loc_001809D2: ;
-    _fa = (uint32_t)(MEM32(0xDA4810)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA4810), ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180A25; /* je: equal / zero */
-
-loc_001809DA: ;
-    ecx = 9;
-    PUSH32(esp, 0x001809E4u); RECOMP_ABI_CALL(0x000324C0u, sub_000324C0); /* call 0x000324C0 */
-
-loc_001809E4: ;
-    ecx = ZX8(MEM8(0xDB932E));
-    ecx = (uint32_t)((int32_t)ecx * (int32_t)0x78);
-    edx = MEM32(ecx + 0xD219A8);
-    eax = eax | 0x220;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test edx, eax (32-bit) */
-    goto loc_00180A1E;
-
-loc_001809FD: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(9) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 9 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180A25; /* jne: not equal / not zero */
-
-loc_00180A02: ;
-    _fa = (uint32_t)(MEM32(0xDA4810)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA4810), ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180A25; /* je: equal / zero */
-
-loc_00180A0A: ;
-    edx = ZX8(MEM8(0xDB932E));
-    edx = (uint32_t)((int32_t)edx * (int32_t)0x78);
-    _fa = (uint32_t)(MEM32(edx + 0xD219A8)) & 0xFFFFFFFFu; _fb = (uint32_t)(0xF20) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test MEM32(edx + 0xD219A8), 0xF20 (32-bit) */
-
-loc_00180A1E: ;
-    if (TEST_Z(_fa, _fb)) goto loc_00180A25; /* je: equal / zero */
-
-loc_00180A20: ;
-    edi = 1;
-
-loc_00180A25: ;
-    eax = MEM32(0x42A8CC);
-    PUSH32(esp, 0x00180A2Fu); RECOMP_ABI_CALL(0x0017CDE0u, sub_0017CDE0); /* call 0x0017CDE0 */
-
-loc_00180A2F: ;
-    _fa = (uint32_t)(MEM8(0xDA420A)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA420A), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180A48; /* je: equal / zero */
-
-loc_00180A37: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(8) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 8 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180A48; /* je: equal / zero */
-
-loc_00180A3C: ;
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebp, ebx (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180A48; /* jne: not equal / not zero */
-
-loc_00180A40: ;
-    _fa = (uint32_t)(edi) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edi, ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180CBC; /* je: equal / zero */
-
-loc_00180A48: ;
-    eax = MEM32(esi + 0x28);
-    MEM8(esi + 0xD) = LO8(ebx);
-    ecx = ZX8(MEM8(eax + 8));
-    MEM32(esi + 0x1C) = ecx;
-    edx = MEM32(0xDA41E8);
-    ecx = MEM32(0xDA4218);
-    eax = 0x7FFFFFFF;
-    edx = edx & eax;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ecx = ecx & eax;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    MEM32(0xDA41C8) = 3;
-    MEM32(0xDA41E8) = edx;
-    MEM32(0xDA4218) = ecx;
-    MEM32(0xDA41C0) = ebx;
-    goto loc_00180CBC;
-
-loc_00180A8B: ;
-    SET_LO8(eax, MEM8(esi + 1));
-    _fa = (uint32_t)(MEM8(esi + 2)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 2), LO8(eax) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180B8B; /* jne: not equal / not zero */
-
-loc_00180A97: ;
-    _fa = (uint32_t)(MEM8(0xDA420A)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA420A), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180B8B; /* jne: not equal / not zero */
-
-loc_00180AA3: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180AC7; /* je: equal / zero */
-
-loc_00180AA7: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180AB2; /* je: equal / zero */
-
-loc_00180AAB: ;
-    ebp = 3;
-    goto loc_00180AE4;
-
-loc_00180AB2: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180AC7; /* je: equal / zero */
-
-loc_00180AB6: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180B8B; /* jne: not equal / not zero */
-
-loc_00180ABE: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(4) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 4 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180B8B; /* je: equal / zero */
-
-loc_00180AC7: ;
-    SET_LO8(eax, MEM8(0xDA4201));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(2) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 2 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180AD7; /* jne: not equal / not zero */
-
-loc_00180AD0: ;
-    ebp = 1;
-    goto loc_00180AE4;
-
-loc_00180AD7: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180B8B; /* jne: not equal / not zero */
-
-loc_00180ADF: ;
-    ebp = 2;
-
-loc_00180AE4: ;
-    eax = MEM32(0x42A898);
-    edi = MEM32(esi + 0x28);
-    PUSH32(esp, 0x00180AF1u); RECOMP_ABI_CALL(0x0017CDE0u, sub_0017CDE0); /* call 0x0017CDE0 */
-
-loc_00180AF1: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 1 (32-bit) */
-    edx = MEM32(esi + 0x2C);
-    MEM32(esp + 0x18) = edx;
-    if (CMP_NE(_fa, _fb)) goto loc_00180B1E; /* jne: not equal / not zero */
-
-loc_00180AFD: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ebp) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test eax, ebp (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_00180B8B; /* je: equal / zero */
-
-loc_00180B05: ;
-    eax = ZX8(MEM8(esi + 1));
-    ecx = ZX8(MEM8(edi + 2));
-    eax++;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x80000000u); /* inc result/SF/OF; CF unchanged */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, ecx (32-bit) */
-    if (CMP_LE(_fas, _fbs)) goto loc_00180B3E; /* jle: less or equal (signed <=) */
-
-loc_00180B12: ;
-    edx = ZX8(MEM8(edi + 1));
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    edx = edx - ecx;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    eax = edx + eax + -1;
-    goto loc_00180B3E;
-
-loc_00180B1E: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(2) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 2 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180B8B; /* jne: not equal / not zero */
-
-loc_00180B23: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ebp) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* test eax, ebp (32-bit) */
-    if (TEST_Z(_fa, _fb)) goto loc_00180B8B; /* je: equal / zero */
-
-loc_00180B27: ;
-    eax = ZX8(MEM8(esi + 1));
-    ecx = ZX8(MEM8(edi + 1));
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, ecx (32-bit) */
-    if (CMP_GE(_fas, _fbs)) goto loc_00180B3E; /* jge: greater or equal (signed >=) */
-
-loc_00180B34: ;
-    edx = ZX8(MEM8(edi + 2));
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    edx = edx - ecx;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    eax = edx + eax + 1;
-
-loc_00180B3E: ;
-    _fa = (uint32_t)(MEM8(esi + 2)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 2), LO8(eax) (8-bit) */
-    MEM8(esi + 1) = LO8(eax);
-    if (CMP_EQ(_fa, _fb)) goto loc_00180B8B; /* je: equal / zero */
-
-loc_00180B46: ;
-    PUSH32(esp, 0x40);
-    PUSH32(esp, 1);
-    PUSH32(esp, 0x00180B4Fu); RECOMP_ABI_CALL(0x001E3400u, sub_001E3400); /* call 0x001E3400 */
-
-loc_00180B4F: ;
-    eax = MEM32(0xDA3E40);
-    eax = MEM32(eax * 4 + 0x42A280);
-    SET_LO8(edx, MEM8(esi));
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    MEM32(esp + 0x10) = 1;
-    PUSH32(esp, 0x00180B6Du); RECOMP_ABI_CALL(0x0017D8D0u, sub_0017D8D0); /* call 0x0017D8D0 */
-
-loc_00180B6D: ;
-    eax = MEM32(eax + 0xC);
-    SET_LO8(edx, MEM8(esi + 1));
-    PUSH32(esp, 0x00180B78u); RECOMP_ABI_CALL(0x0017D8F0u, sub_0017D8F0); /* call 0x0017D8F0 */
-
-loc_00180B78: ;
-    MEM32(esi + 0x2C) = eax;
-    SET_LO8(eax, LO8(edx));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = EXIT_TAB & 0xFFu; /* Settings: Exit's row */
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), Exit's */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180B8B; /* je: equal / zero */
-
-loc_00180B81: ;
-    ecx = MEM32(esp + 0x18);
-    SET_LO8(edx, MEM8(ecx + 1));
-    MEM8(esi + 0xC) = LO8(edx);
-
-loc_00180B8B: ;
-    SET_LO8(eax, MEM8(esi + 2));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(MEM8(esi + 1)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), MEM8(esi + 1) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180CBC; /* je: equal / zero */
-
-loc_00180B97: ;
-    _fa = (uint32_t)(MEM8(esi + 0xC)) & 0xFFu; _fb = (uint32_t)(0xFF) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esi + 0xC), 0xFF (8-bit) */
-    MEM8(0xDA2A61) = LO8(ebx);
-    if (CMP_EQ(_fa, _fb)) goto loc_00180C91; /* je: equal / zero */
-
-loc_00180BA7: ;
-    eax = MEM32(esi + 0x2C);
-    SET_LO8(eax, MEM8(eax + 3));
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180BBA; /* jne: not equal / not zero */
-
-loc_00180BB1: ;
-    _fa = (uint32_t)(MEM16(0xDA2C60)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA2C60), LO16(ebx) (16-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180BDA; /* je: equal / zero */
-
-loc_00180BBA: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(4) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 4 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180BC7; /* jne: not equal / not zero */
-
-loc_00180BBE: ;
-    _fa = (uint32_t)(MEM16(0xDA3D86)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA3D86), LO16(ebx) (16-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180BDA; /* je: equal / zero */
-
-loc_00180BC7: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(6) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 6 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180BD4; /* jne: not equal / not zero */
-
-loc_00180BCB: ;
-    _fa = (uint32_t)(MEM16(0xDA2B02)) & 0xFFFFu; _fb = (uint32_t)(LO16(ebx)) & 0xFFFFu;
-    _fas = (int32_t)(int16_t)(_fa); _fbs = (int32_t)(int16_t)(_fb); /* cmp MEM16(0xDA2B02), LO16(ebx) (16-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180BDA; /* je: equal / zero */
-
-loc_00180BD4: ;
-    _fa = (uint32_t)(MEM32(esp + 0x10)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(esp + 0x10), ebx (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180BFB; /* je: equal / zero */
-
-loc_00180BDA: ;
-    MEM32(0xDA41C0) = MEM32(0xDA41C0) - 1;
-    _fa = (uint32_t)(MEM32(0xDA41C0)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    MEM8(esi) = LO8(ebx);
-    MEM8(esi + 3) = LO8(ebx);
-    MEM8(esi + 4) = LO8(ebx);
-    MEM16(esi + 6) = LO16(ebx);
-    MEM16(esi + 8) = LO16(ebx);
-    MEM8(esi + 0x14) = LO8(ebx);
-    MEM8(esi + 0x11) = LO8(ebx);
-    MEM32(esi + 0x18) = ebx;
-    goto loc_00180C0C;
-
-loc_00180BFB: ;
-    _fa = (uint32_t)(MEM8(0xDA4200)) & 0xFFu; _fb = (uint32_t)(LO8(eax)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(0xDA4200), LO8(eax) (8-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180903; /* je: equal / zero */
-
-loc_00180C07: ;
-    MEM8(0xDA4200) = LO8(eax);
-
-loc_00180C0C: ;
-    xmm0 = XMM_ZERO(); /* xorps self = zero */
-    MEM8(0xDA4201) = LO8(ebx);
-    MEM8(0xDA4202) = LO8(ebx);
-    MEM8(0xDA4203) = LO8(ebx);
-    MEM8(0xDA4204) = LO8(ebx);
-    MEM16(0xDA4206) = LO16(ebx);
-    MEM16(0xDA4208) = LO16(ebx);
-    MEM8(0xDA4214) = LO8(ebx);
-    MEM8(0xDA4211) = 1;
-    MEM32(0xDA4218) = 2;
-    MEM8(0xDA4213) = 1;
-    MEM8(0xDA420D) = LO8(ebx);
-    MEM8(0xDA420A) = LO8(ebx);
-    MEM8(0xDA420B) = LO8(ebx);
-    MEMF(0xDA4220) = xmm0.f[0]; /* movss */
-    MEMF(0xDA4224) = xmm0.f[0]; /* movss */
-    goto loc_00180903;
-
-loc_00180C7A: ;
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(eax), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180CBC; /* jne: not equal / not zero */
-
-loc_00180C7E: ;
-    ecx = 0; /* xor self */
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    SET_LO8(ecx, MEM8(0xDA3E44));
-    PUSH32(esp, ecx);
-    PUSH32(esp, 0x00180C8Cu); RECOMP_ABI_CALL(0x00184550u, sub_00184550); /* call 0x00184550 */
-
-loc_00180C8C: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180CBC;
-
-loc_00180C91: ;
-    MEM32(0xDA41C0) = MEM32(0xDA41C0) - 1;
-    _fa = (uint32_t)(MEM32(0xDA41C0)) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    MEM8(esi) = LO8(ebx);
-    MEM8(esi + 3) = LO8(ebx);
-    MEM8(esi + 4) = LO8(ebx);
-    MEM16(esi + 6) = LO16(ebx);
-    MEM16(esi + 8) = LO16(ebx);
-    MEM8(esi + 0x14) = LO8(ebx);
-    MEM8(esi + 0x11) = LO8(ebx);
-    MEM32(esi + 0x18) = ebx;
-    SET_LO8(edx, MEM8(0xDA4201));
-    MEM8(0xDA4202) = LO8(edx);
-
-loc_00180CBC: ;
-    edi = MEM32(0xDA41C0);
-    edx = esi;
-    PUSH32(esp, 0x00180CC9u); RECOMP_ABI_CALL(0x00182240u, sub_00182240); /* call 0x00182240 */
-
-loc_00180CC9: ;
-    SET_LO8(eax, MEM8(0xDA41D1));
-    MEM8(esp + 0x18) = LO8(eax);
-    eax = ZX8(LO8(eax));
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(5) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 5 (32-bit) */
-    POP32(esp, edi);
-    POP32(esp, ebp);
-    if (eax == PT_TAB && pt_tabs() == 7) { pt_draw(); goto loc_00180D2E; } /* Settings: then as Exit */
-    if (eax == 6 && pt_tabs() == 7) { pt_exit_draw(); goto loc_00180D2E; } /* Settings: Exit's page, ours */
-    if (CMP_A(_fa, _fb)) goto loc_00180D3B; /* ja: above (unsigned >) */
-
-loc_00180CDC: ;
-    { uint32_t _jt = MEM32(eax * 4 + 0x180DA8); /* switch: 6 entries, 6 targets */
-    if (_jt == 0x00180CE3u) goto loc_00180CE3;
-    if (_jt == 0x00180CF2u) goto loc_00180CF2;
-    if (_jt == 0x00180D01u) goto loc_00180D01;
-    if (_jt == 0x00180D10u) goto loc_00180D10;
-    if (_jt == 0x00180D1Fu) goto loc_00180D1F;
-    if (_jt == 0x00180D2Eu) goto loc_00180D2E;
-    g_seh_ebp = ebp; RECOMP_ITAIL(_jt); return; }
-
-loc_00180CE3: ;
-    PUSH32(esp, 0xDA4200);
-    PUSH32(esp, 0x00180CEDu); RECOMP_ABI_CALL(0x00180DC0u, sub_00180DC0); /* call 0x00180DC0 */
-
-loc_00180CED: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180D3B;
-
-loc_00180CF2: ;
-    PUSH32(esp, 0xDA4200);
-    PUSH32(esp, 0x00180CFCu); RECOMP_ABI_CALL(0x001818E0u, sub_001818E0); /* call 0x001818E0 */
-
-loc_00180CFC: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180D3B;
-
-loc_00180D01: ;
-    PUSH32(esp, 0xDA4200);
-    PUSH32(esp, 0x00180D0Bu); RECOMP_ABI_CALL(0x00181380u, sub_00181380); /* call 0x00181380 */
-
-loc_00180D0B: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180D3B;
-
-loc_00180D10: ;
-    PUSH32(esp, 0xDA4200);
-    PUSH32(esp, 0x00180D1Au); RECOMP_ABI_CALL(0x00181C00u, sub_00181C00); /* call 0x00181C00 */
-
-loc_00180D1A: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180D3B;
-
-loc_00180D1F: ;
-    PUSH32(esp, 0xDA4200);
-    PUSH32(esp, 0x00180D29u); RECOMP_ABI_CALL(0x00181F40u, sub_00181F40); /* call 0x00181F40 */
-
-loc_00180D29: ;
-    _fb = (uint32_t)(4) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 4;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    goto loc_00180D3B;
-
-loc_00180D2E: ;
-    SET_LO8(eax, 0); /* xor self */
-    _fa = (uint32_t)(LO8(eax)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa); /* xor result */
-    MEM8(0xDA4213) = LO8(ebx);
-    PUSH32(esp, 0x00180D3Bu); RECOMP_ABI_CALL(0x001828B0u, sub_001828B0); /* call 0x001828B0 */
-
-loc_00180D3B: ;
-    _fa = (uint32_t)(MEM8(esp + 0x10)) & 0xFFu; _fb = (uint32_t)(3) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp MEM8(esp + 0x10), 3 (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180D4B; /* jne: not equal / not zero */
-
-loc_00180D42: ;
-    _fa = (uint32_t)(MEM32(0xDA41C8)) & 0xFFFFFFFFu; _fb = (uint32_t)(3) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(0xDA41C8), 3 (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180D91; /* jne: not equal / not zero */
-
-loc_00180D4B: ;
-    ecx = ZX8(MEM8(0x589764));
-    SET_LO8(edx, MEM8(0xDB9413));
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0x31) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0x31 (32-bit) */
-    if (CMP_G(_fas, _fbs)) ecx = ebx; /* cmovg */
-    _fa = (uint32_t)(LO8(edx)) & 0xFFu; _fb = (uint32_t)(LO8(ebx)) & 0xFFu;
-    _fas = (int32_t)(int8_t)(_fa); _fbs = (int32_t)(int8_t)(_fb); /* cmp LO8(edx), LO8(ebx) (8-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180D69; /* jne: not equal / not zero */
-
-loc_00180D64: ;
-    eax = 1;
-
-loc_00180D69: ;
-    eax = (uint32_t)((int32_t)eax * (int32_t)0x32);
-    _fb = (uint32_t)(ecx) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    eax = eax + ecx;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    eax = MEM32(eax * 4 + 0x428F98);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0x80000000u) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0x80000000u (32-bit) */
-    if (CMP_B(_fa, _fb)) goto loc_00180D81; /* jb: below (unsigned <) */
-
-loc_00180D7C: ;
-    _fb = (uint32_t)(0x80000000u) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    eax = eax - 0x80000000u;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-
-loc_00180D81: ;
-    ecx = eax;
-    PUSH32(esp, 0x00180D88u); RECOMP_ABI_CALL(0x0031F6E0u, sub_0031F6E0); /* call 0x0031F6E0 */
-
-loc_00180D88: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00180D91; /* je: equal / zero */
-
-loc_00180D8C: ;
-    PUSH32(esp, 0x00180D91u); RECOMP_ABI_CALL(0x00184820u, sub_00184820); /* call 0x00184820 */
-
-loc_00180D91: ;
-    _fa = (uint32_t)(MEM32(esi + 0x18)) & 0xFFFFFFFFu; _fb = (uint32_t)(ebx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(esi + 0x18), ebx (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180D9E; /* jne: not equal / not zero */
-
-loc_00180D96: ;
-    eax = MEM32(esi + 0x1C);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0xFFFFFFFFu (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00180DA1; /* jne: not equal / not zero */
-
-loc_00180D9E: ;
-    eax = eax | 0xFFFFFFFFu;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-
-loc_00180DA1: ;
-    POP32(esp, esi);
-    POP32(esp, ebx);
-    POP32(esp, ecx);
-    esp += 4; return; /* ret */
-
-}
-
-/**
- * sub_002216B0
- * Original: 0x002216B0 - 0x00221C6A (1466 bytes, 381 insns)
- * CC: cdecl, 0 params, returns int_or_void
- * Frame: fpo_leaf
- */
-static void sprite_submit(void);
-
-static int sprite_log(void)
-{
-    static int on = -1;
-    if (on < 0)
-        on = getenv("NGB_SPRITE_LOG") != NULL;
-    return on;
-}
-
-/* Every sprite the game queues passes here: the letters of its menus are
- * noted for the mouse (src/menu_mouse.c), with where they were put. */
-void ngb_menu_glyph(float x0, float y0, float x1, float y1, float bright, uint32_t z);
-extern uint32_t ngb_font_tex[];
-extern int ngb_font_tex_n;
-
-/* The sprite's texture coordinates drawn in from its edges. The game's
- * sprites map texels to the console's pixels one to one, so a pixel never
- * samples past a sprite's edge; drawn larger, the pixels along the edge
- * sample there, and bilinear filtering blends in what lies beyond -- the
- * next picture in the texture, or (wrapping) the far edge: thin lines along
- * the seams of a menu's pieces and around its plates. Taking each edge in
- * by half a texel less half a pixel keeps every sample within the sprite,
- * and leaves the console's 1x as it was. A quad is four vertices of seven
- * dwords: x y z rhw colour u v. NGB_NO_EDGE_INSET=1 leaves them. */
-
-static void edge_inset(uint32_t p, uint32_t verts)
-{
-    static int off = -1;
-    if (off < 0)
-        off = getenv("NGB_NO_EDGE_INSET") != NULL;
-    int scale = ngb_pc_setting(0);
-    if (scale <= 1 || off)
-        return;
-    uint32_t def = sprite_def(MEM32(p) & 0xFFFF);
-    if (!def)
-        return;
-    uint32_t hdr = MEM32(0x8DBB28 + MEM32(def + 0x10) * 8);
-    if (!hdr)
-        return;
-    uint32_t fmt = MEM32(hdr + 0xC);
-    float tw = (float)(1 << (fmt >> 20 & 0xF)), th = (float)(1 << (fmt >> 24 & 0xF));
-    for (int axis = 0; axis < 2; axis++) {
-        uint32_t off = 20 + 4 * axis;
-        float lo = MEMF(verts + off), hi = lo;
-        for (int v = 1; v < 4; v++) {
-            float t = MEMF(verts + v * 28 + off);
-            if (t < lo) lo = t;
-            if (t > hi) hi = t;
-        }
-        float size = axis ? th : tw, d = 0.5f / size * (1.0f - 1.0f / scale);
-        if (hi - lo < 4 * d || hi > 4.0f || lo < -4.0f)  /* tiny, or not 0-1 coordinates */
-            continue;
-        for (int v = 0; v < 4; v++) {
-            float t = MEMF(verts + v * 28 + off);
-            MEMF(verts + v * 28 + off) = t == lo ? t + d : t == hi ? t - d : t;
-        }
-    }
-}
-
-void ngb_aspect_tick(void);   /* src/pc_menu.c */
-
-void sub_002216B0(void)
-{
-    ngb_aspect_tick();
-    uint32_t p = eax, verts = esi, def = 0;
-    if (ngb_font_tex_n && (MEM32(p) & 0xFFFF) < 0x200) {
-        def = sprite_def(MEM32(p) & 0xFFFF);
-        int glyph = 0;
-        for (int i = 0; def && i < ngb_font_tex_n; i++)
-            glyph |= ngb_font_tex[i] == MEM32(def + 0x10);
-        if (!glyph)
-            def = 0;
-    }
-    if (!def && (MEM32(p) & 0xFFFF) == 0xC5) {        /* the title's PRESS START BUTTON */
-        extern void ngb_title_seen(void);              /* (src/ingame_menu.c: Return to Main Menu) */
-        extern void ngb_responsive_title(void);
-        ngb_title_seen();
-        ngb_responsive_title();                        /* (src/responsive.c: Start taken at once) */
-    }
-    ps_check(MEM32(p) & 0xFFFF);                       /* a PlayStation pad's buttons (#113) */
-    hold_check(MEM32(p) & 0xFFFF);                     /* the techniques' "hold" icons too (#125) */
-    kc_check(MEM32(p) & 0xFFFF);                       /* keys for the button icons (font glyphs too) */
-    {   /* Our pages (Settings, Exit): the Weapon page's category strip (sprites 0x186-0x187, a dark band
-         * with a light underline) is still drawn under them; above 1x its underline showed as a line
-         * across the blade and through our page. Not drawn there. */
-        uint32_t id = MEM32(p) & 0xFFFF;
-        if ((id == 0x186 || id == 0x187) && pt_tabs() == 7 && (MEM8(0xDA41D1) == PT_TAB || MEM8(0xDA41D1) == 6) &&
-            ngb_menu_up()) {
-            eax = 0;
-            esp += 4;
-            return;
-        }
-    }
-    if ((MEM32(p) & 0xFFFF) == 0x17B || (MEM32(p) & 0xFFFF) == 0x177)   /* Weapon's and Exit's plates: where */
-        kc_tab_seen(MEM32(p) & 0xFFFF, MEMF(verts), MEMF(verts + 4), MEMF(verts + 7 * 4), MEMF(verts + 15 * 4));
-    if (!def && ngb_recomp_menu_active()) {
-        rp_check(MEM32(p) & 0xFFFF);                   /* RECOMP SETTINGS' header and words */
-        if (rp_skip(MEM32(p) & 0xFFFF)) {              /* and four categories, not six */
-            eax = 0;
-            esp += 4;
-            return;
-        }
-    }
-    sprite_submit();
-    if (eax && s_ov_open > 0 && (MEM32(p) & 0xFFFF) != OV_SPRITE) {   /* the Controls panel: what is under it */
-        float cx = (MEMF(verts) + MEMF(verts + 7 * 4)) / 2, cy = (MEMF(verts + 4) + MEMF(verts + 15 * 4)) / 2;
-        if (cx >= OV_X - 20 && cx < 690 && cy >= OV_Y - 8 && cy < OV_Y + OV_H * OV_S + 4)
-            for (int v = 0; v < 4; v++) {              /* (the page's frame too) not drawn: off the screen */
-                MEMF(verts + v * 28) = -4096.0f;
-                MEMF(verts + v * 28 + 4) = -4096.0f;
-            }
-    }
-    if (eax && !def && (s_tab_first[2] > 0 || ENV_ONCE("NGB_SPRITE_AT_ANY")) && ENV_ONCE("NGB_SPRITE_AT")) {   /* debugging: sprites at console row y (pause menu) */
-        static int n;
-        float y = (float)atof(ENV_ONCE("NGB_SPRITE_AT")), y0 = MEMF(verts + 4), y1 = MEMF(verts + 15 * 4);
-        uint32_t d = sprite_def(MEM32(p) & 0xFFFF);
-        static uint32_t seen[256];
-        static int ns;
-        uint32_t key = (MEM32(p) & 0xFFFF) << 16 ^ (uint32_t)lroundf(y0 * 7 + y1 * 13);
-        int k = 0;
-        while (k < ns && seen[k] != key) k++;
-        if (k == ns && ns < 256 && n < 200 && ((fabsf(y0 - y) < 1.5f || fabsf(y1 - y) < 1.5f) ||
-                       (y0 < y && y1 > y && MEMF(verts + 7 * 4) - MEMF(verts) > 150))) {
-            seen[ns++] = key;
-            n++;
-            fprintf(stderr, "[AT] %04X tex %X x %.1f..%.1f y %.2f..%.2f v %.4f..%.4f def v %.4f..%.4f size %u\n",
-                    MEM32(p) & 0xFFFF, d ? MEM32(d + 0x10) : 0, MEMF(verts), MEMF(verts + 7 * 4), y0, y1,
-                    MEMF(verts + 24), MEMF(verts + 15 * 4 + 20), d ? MEMF(d + 4) : 0, d ? MEMF(d + 12) : 0,
-                    d ? MEM16(d + 0x16) : 0);
-        }
-    }
-    if (eax)
-        edge_inset(p, verts);
-    if (!def && eax && ENV_ONCE("NGB_SPRITE_DUMP")) {    /* debugging: a sprite's texture as PPM, once */
-        static char done[0x800];
-        uint32_t id = MEM32(p) & 0xFFFF, d = id < 0x800 && !done[id] ? sprite_def(id) : 0;
-        char want[16];
-        snprintf(want, sizeof want, ",%X,", id);
-        char list[256];
-        snprintf(list, sizeof list, ",%s,", ENV_ONCE("NGB_SPRITE_DUMP"));
-        if (d && strstr(list, want)) {
-            done[id] = 1;
-            uint32_t ti = MEM32(d + 0x10);
-            int w, h;
-            uint32_t *px = read_texture(MEM32(0x8DBB28 + ti * 8), MEM32(0x8DBB2C + ti * 8), &w, &h);
-            char path[96];
-            snprintf(path, sizeof path, "sprite_%04X.ppm", id);   /* in the working directory */
-            FILE *f = px ? fopen(path, "wb") : NULL;
-            if (f) {
-                fprintf(f, "P6\n%d %d\n255\n", w, h * 2);
-                for (int i = 0; i < w * h; i++) {          /* colour over grey, then the alpha */
-                    float a = (px[i] >> 24) / 255.0f;
-                    for (int c = 2; c >= 0; c--)
-                        fputc((int)lroundf((px[i] >> (8 * c) & 255) * a + 96 * (1 - a)), f);
-                }
-                for (int i = 0; i < w * h; i++)
-                    for (int c = 0; c < 3; c++)
-                        fputc(px[i] >> 24, f);
-                fclose(f);
-                fprintf(stderr, "[SPRITE] %04X texture %X %dx%d dumped; def uv %.3f %.3f %.3f %.3f size %u %u\n", id, ti, w, h,
-                        MEMF(d), MEMF(d + 4), MEMF(d + 8), MEMF(d + 12), MEM16(d + 0x14), MEM16(d + 0x16));
-            }
-            free(px);
-        }
-    }
-    if (!def && eax && sprite_log()) {
-        static uint32_t seen[2048];
-        static int ns;
-        uint32_t id = MEM32(p) & 0xFFFF, d = sprite_def(id);
-        int k = 0;
-        while (k < ns && seen[k] != id) k++;
-        if (k == ns && ns < 2048 && d) {
-            seen[ns++] = id;
-            uint32_t ti = MEM32(d + 0x10), hdr = MEM32(0x8DBB28 + ti * 8);
-            fprintf(stderr, "[SPRITE] %04X tex %X data %08X fmt %08X uv %.3f %.3f %.3f %.3f at %.0f,%.0f-%.0f,%.0f\n",
-                    id, ti, hdr ? MEM32(hdr + 4) : 0, hdr ? MEM32(hdr + 0xC) : 0,
-                    MEMF(d), MEMF(d + 4), MEMF(d + 8), MEMF(d + 12),
-                    MEMF(verts), MEMF(verts + 4), MEMF(verts + 7 * 4), MEMF(verts + 15 * 4));
-        }
-    }
-    if (!def && eax && ngb_menu_up()) {                /* a button prompt's icon */
-        uint32_t id = MEM32(p) & 0xFFFF;
-        static const uint8_t button[6] = { 0x04, 0x08, 0x02, 0x01, 0x40, 0x80 };  /* X Y B A LT RT */
-        uint32_t d = id >= 5 && id <= 10 ? sprite_def(id) : 0;
-        if (d && MEM32(d + 0x10) == 0)
-            ngb_menu_add_item(MEMF(verts), MEMF(verts + 4), MEMF(verts + 7 * 4),
-                              MEMF(verts + 15 * 4), 1.0f, 0x8B000000u, button[id - 5], 3);
-    }
-    if (!def && eax && ngb_menu_up()) {                /* a pause menu tab: where it is */
-        static const uint16_t tab_id[7] = { 0x17B, 0x17A, 0x178, 0x17C, 0x179, PT_SPRITE, 0x177 };
-        uint32_t id = MEM32(p) & 0xFFFF;
-        for (int t = 0; t < 7; t++)
-            if (id == tab_id[t]) {
-                ngb_menu_add_item(MEMF(verts), MEMF(verts + 4), MEMF(verts + 7 * 4),
-                                  MEMF(verts + 15 * 4), t == MEM8(0xDA41D1) ? 1.0f : 0.4f,
-                                  0x7AB00000u, (uint32_t)t, 1);
-                break;
-            }
-    }
-    if (!def && eax && ngb_menu_up() && ngb_engine_row() >= 0) {   /* plates and the like */
-        float x0 = MEMF(verts), y0 = MEMF(verts + 4), x1 = MEMF(verts + 7 * 4), y1 = MEMF(verts + 15 * 4);
-        float w = x1 - x0, h = y1 - y0;
-        if (w > 8 && h > 8 && w < 600 && h < 200) {
-            uint32_t g = 0x5B000000u | (MEM16(p + 8) & 0xFFF) << 12 |
-                         ((uint32_t)lroundf(w / 4) & 0x3F) << 6 | ((uint32_t)lroundf(h / 4) & 0x3F);
-            ngb_menu_add_item(x0, y0, x1, y1, MEMF(p + 0x1C) * MEMF(p + 0x20), g,
-                              (uint32_t)lroundf(y0) << 16 | ((uint32_t)lroundf(x0) & 0xFFFF), 2);
-        }
-    }
-    if (def && eax) {
-        uint32_t tex = MEM32(def + 0x10);
-        for (int i = 0; i < ngb_font_tex_n; i++)
-            if (ngb_font_tex[i] == tex) {
-                ngb_menu_glyph(MEMF(verts), MEMF(verts + 4), MEMF(verts + 7 * 4),
-                               MEMF(verts + 15 * 4), MEMF(p + 0x1C) * MEMF(p + 0x20),
-                               MEM16(p + 8));
-                break;
-            }
-    }
-}
-
-static void sprite_submit(void)
-{
-    RECOMP_ENTRY(0x002216B0u);
-    uint32_t ebp = 0;
-    ebp = g_ebp;  /* frameless: caller's frame */
-    int _flags = 0; /* fallback flag var */
-    uint32_t _fa = 0, _fb = 0;
-    int32_t _fas = 0, _fbs = 0;
-    (void)_fa; (void)_fb; (void)_fas; (void)_fbs;
-    double _fca = 0.0, _fcb = 0.0;
-    (void)_fca; (void)_fcb;
-    #define fp_push(v) do { double _fp_value = (v); \
-        g_fp_top = (g_fp_top + 7u) & 7u; \
-        g_fp_stack[g_fp_top] = _fp_value; } while (0)
-    #define fp_pop() (g_fp_top = (g_fp_top + 1u) & 7u)
-    #define fp_top() g_fp_stack[g_fp_top]
-    #define fp_st(i) g_fp_stack[(g_fp_top + (i)) & 7u]
-    #define fp_st1() fp_st(1)
-    ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
-
-loc_002216B0: ;
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    esp = esp - 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    PUSH32(esp, ebx);
-    PUSH32(esp, ebp);
-    ebp = MEM32(esp + 0x18);
-    PUSH32(esp, edi);
-    edi = eax;
-    eax = MEM32(edi);
-    ebx = ecx;
-    PUSH32(esp, 0x002216C5u); RECOMP_ABI_CALL(0x0021A960u, sub_0021A960); /* call 0x0021A960 */
-
-loc_002216C5: ;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00221C61; /* je: equal / zero */
-
-loc_002216CD: ;
-    ecx = MEM32(eax + 0x10);
-    if (ecx >= PT_TEX && ecx < PT_TEX + PT_N && s_ready == 1) { /* Settings: ours */
-        ecx = s_entries + (ecx - PT_TEX) * 8;
-        goto pt_entry;
-    }
-    if (ecx == DLG_TEX && s_dlg_entry) {               /* Settings: the box's */
-        ecx = s_dlg_entry;
-        goto pt_entry;
-    }
-    if (ecx == OV_TEX && s_ov_entry) {                 /* Settings: the Controls panel's */
-        ecx = s_ov_entry;
-        goto pt_entry;
-    }
-    if (ecx >= CP_TEX && ecx < CP_TEX + 3 && s_cp_entry[ecx - CP_TEX]) {   /* Settings: an extra costume's */
-        ecx = s_cp_entry[ecx - CP_TEX];
-        goto pt_entry;
-    }
-    if (ecx == TK_TEX && s_tk_entry) {                 /* Settings: the Q and E keys' */
-        ecx = s_tk_entry;
-        goto pt_entry;
-    }
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0x516) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0x516 (32-bit) */
-    if (CMP_AE(_fa, _fb)) goto loc_00221C61; /* jae: above or equal (unsigned >=) */
-
-loc_002216DC: ;
-    ecx = ecx * 8 + 0x8DBB28;
-pt_entry: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0 (32-bit) */
-    if (CMP_EQ(_fa, _fb)) goto loc_00221C61; /* je: equal / zero */
-
-loc_002216EB: ;
-    edx = MEM32(ecx);
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edx, 0 (32-bit) */
-    MEM32(ebx) = edx;
-    if (CMP_EQ(_fa, _fb)) goto loc_00221C61; /* je: equal / zero */
-
-loc_002216F7: ;
-    _fa = (uint32_t)(ebp) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ebp, 0 (32-bit) */
-    ecx = MEM32(ecx + 4);
-    MEM32(ebx + 4) = ecx;
-    edx = MEM32(edi + 0x10);
-    MEM32(ebx + 8) = edx;
-    ecx = (uint32_t)(int32_t)SMEM16(edi + 4);
-    edx = (uint32_t)(int32_t)SMEM16(edi + 6);
-    SET_LO16(ebx, MEM16(eax + 0x14));
-    xmm4.f[0] = (float)(int32_t)ecx; /* cvtsi2ss */
-    SET_LO16(ecx, MEM16(eax + 0x16));
-    xmm5.f[0] = (float)(int32_t)edx; /* cvtsi2ss */
-    edx = (uint32_t)(int32_t)SMEM8(edi + 0xB);
-    MEM16(esp + 0xC) = LO16(ecx);
-    ecx = (uint32_t)(int32_t)SMEM8(edi + 0xC);
-    if (CMP_NE(_fa, _fb)) goto loc_002217BD; /* jne: not equal / not zero */
-
-loc_00221730: ;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edx, 0xFFFFFFFFu (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_00221740; /* jne: not equal / not zero */
-
-loc_00221735: ;
-    xmm3 = XMM_SCALAR(MEMF(eax + 8)); /* movss */
-    xmm1 = XMM_SCALAR(MEMF(eax)); /* movss */
-    goto loc_00221749;
-
-loc_00221740: ;
-    xmm3 = XMM_SCALAR(MEMF(eax)); /* movss */
-    xmm1 = XMM_SCALAR(MEMF(eax + 8)); /* movss */
-
-loc_00221749: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0xFFFFFFFFu (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0022175A; /* jne: not equal / not zero */
-
-loc_0022174E: ;
-    xmm0 = XMM_SCALAR(MEMF(eax + 4)); /* movss */
-    xmm2 = XMM_SCALAR(MEMF(eax + 0xC)); /* movss */
-    goto loc_00221764;
-
-loc_0022175A: ;
-    xmm0 = XMM_SCALAR(MEMF(eax + 0xC)); /* movss */
-    xmm2 = XMM_SCALAR(MEMF(eax + 4)); /* movss */
-
-loc_00221764: ;
-    MEMF(esi + 0x18) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x30) = xmm1.f[0]; /* movss */
-    MEMF(esi + 0x34) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x50) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x68) = xmm1.f[0]; /* movss */
-    MEMF(esi + 0x6C) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x14) = xmm3.f[0]; /* movss */
-    MEMF(esi + 0x4C) = xmm3.f[0]; /* movss */
-    xmm0 = XMM_SCALAR(MEMF(eax + 8)); /* movss */
-    xmm0.f[0] = xmm0.f[0] - MEMF(eax); /* subss */
-    xmm0.f[0] = xmm0.f[0] * MEMF(edi + 0x14); /* mulss */
-    edx = ZX16(LO16(ebx));
-    xmm1.f[0] = (float)(int32_t)edx; /* cvtsi2ss */
-    xmm0.f[0] = xmm0.f[0] * xmm1.f[0]; /* mulss */
-    xmm1 = XMM_SCALAR(MEMF(eax + 0xC)); /* movss */
-    xmm1.f[0] = xmm1.f[0] - MEMF(eax + 4); /* subss */
-    eax = ZX16(MEM16(esp + 0xC));
-    xmm2.f[0] = (float)(int32_t)eax; /* cvtsi2ss */
-    goto loc_00221850;
-
-loc_002217BD: ;
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edx, 0xFFFFFFFFu (32-bit) */
-    xmm2 = XMM_SCALAR(MEMF(ebp)); /* movss */
-    xmm3 = XMM_SCALAR(MEMF(ebp + 4)); /* movss */
-    xmm0 = XMM_SCALAR(MEMF(ebp + 8)); /* movss */
-    xmm1 = XMM_SCALAR(MEMF(ebp + 0xC)); /* movss */
-    if (CMP_NE(_fa, _fb)) goto loc_00221805; /* jne: not equal / not zero */
-
-loc_002217D6: ;
-    MEMF(esi + 0x68) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x4C) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x30) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x14) = xmm0.f[0]; /* movss */
-
-loc_002217EA: ;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0xFFFFFFFFu) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0xFFFFFFFFu (32-bit) */
-    if (CMP_NE(_fa, _fb)) goto loc_0022181B; /* jne: not equal / not zero */
-
-loc_002217EF: ;
-    MEMF(esi + 0x18) = xmm1.f[0]; /* movss */
-    MEMF(esi + 0x34) = xmm1.f[0]; /* movss */
-    MEMF(esi + 0x50) = xmm3.f[0]; /* movss */
-    MEMF(esi + 0x6C) = xmm3.f[0]; /* movss */
-    goto loc_0022182F;
-
-loc_00221805: ;
-    MEMF(esi + 0x68) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x4C) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x30) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x14) = xmm2.f[0]; /* movss */
-    goto loc_002217EA;
-
-loc_0022181B: ;
-    MEMF(esi + 0x18) = xmm3.f[0]; /* movss */
-    MEMF(esi + 0x34) = xmm3.f[0]; /* movss */
-    MEMF(esi + 0x50) = xmm1.f[0]; /* movss */
-    MEMF(esi + 0x6C) = xmm1.f[0]; /* movss */
-
-loc_0022182F: ;
-    edx = ZX16(MEM16(esp + 0xC));
-    xmm0.f[0] = xmm0.f[0] - xmm2.f[0]; /* subss */
-    xmm0.f[0] = xmm0.f[0] * MEMF(edi + 0x14); /* mulss */
-    ecx = ZX16(LO16(ebx));
-    xmm2.f[0] = (float)(int32_t)ecx; /* cvtsi2ss */
-    xmm0.f[0] = xmm0.f[0] * xmm2.f[0]; /* mulss */
-    xmm1.f[0] = xmm1.f[0] - xmm3.f[0]; /* subss */
-    xmm2.f[0] = (float)(int32_t)edx; /* cvtsi2ss */
-
-loc_00221850: ;
-    eax = MEM32(esp + 0x18);
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    xmm1.f[0] = xmm1.f[0] * MEMF(edi + 0x18); /* mulss */
-    xmm0.f[0] = xmm0.f[0] * MEMF(0x43B494); /* mulss */
-    xmm1.f[0] = xmm1.f[0] * xmm2.f[0]; /* mulss */
-    if (CMP_EQ(_fa, _fb)) goto loc_0022189B; /* je: equal / zero */
-
-loc_00221869: ;
-    ecx = MEM32(eax);
-    fp_push((double)SMEM32(eax)); /* fild */
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp ecx, 0 (32-bit) */
-    if (CMP_GE(_fas, _fbs)) goto loc_00221877; /* jge: greater or equal (signed >=) */
-
-loc_00221871: ;
-    fp_top() = RECOMP_FP_PC(fp_top() + MEMF(0x4148E4)); /* fadd dword ptr [0x4148e4] */
-
-loc_00221877: ;
-    edx = MEM32(eax + 4);
-    MEMF(esp + 0xC) = (float)fp_top(); fp_pop(); /* fstp */
-    _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp edx, 0 (32-bit) */
-    fp_push((double)SMEM32(eax + 4)); /* fild */
-    if (CMP_GE(_fas, _fbs)) goto loc_0022188B; /* jge: greater or equal (signed >=) */
-
-loc_00221885: ;
-    fp_top() = RECOMP_FP_PC(fp_top() + MEMF(0x4148E4)); /* fadd dword ptr [0x4148e4] */
-
-loc_0022188B: ;
-    xmm0 = XMM_SCALAR(MEMF(esp + 0xC)); /* movss */
-    MEMF(esp + 0x10) = (float)fp_top(); fp_pop(); /* fstp */
-    xmm1 = XMM_SCALAR(MEMF(esp + 0x10)); /* movss */
-
-loc_0022189B: ;
-    xmm6 = XMM_ZERO(); /* xorps self = zero */
-    _fca = xmm6.f[0]; _fcb = xmm0.f[0]; /* comiss */
-    if ((_fca >= _fcb)) goto loc_00221C61; /* jae: above or equal (unsigned >=) (xmm6.f[0] vs xmm0.f[0]) */
-
-loc_002218A7: ;
-    _fca = xmm6.f[0]; _fcb = xmm1.f[0]; /* comiss */
-    if ((_fca >= _fcb)) goto loc_00221C61; /* jae: above or equal (unsigned >=) (xmm6.f[0] vs xmm1.f[0]) */
-
-loc_002218B0: ;
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    SET_LO8(eax, MEM8(edi + 0xA));
-    eax = eax & 0xF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    _fb = (uint32_t)(0) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    eax = eax - 0;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    if ((_fa == 0)) goto loc_002218EE; /* je: equal / zero */
-
-loc_002218BD: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa == 0)) goto loc_002218D5; /* je: equal / zero */
-
-loc_002218C0: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    xmm3 = XMM_SCALAR(MEMF(0x4148C0)); /* movss */
-    if ((_fa != 0)) goto loc_00221918; /* jne: not equal / not zero */
-
-loc_002218CB: ;
-    xmm4.f[0] = xmm4.f[0] - xmm0.f[0]; /* subss */
-    xmm4.f[0] = xmm4.f[0] - xmm3.f[0]; /* subss */
-    goto loc_002218FE;
-
-loc_002218D5: ;
-    xmm2 = XMM_SCALAR(MEMF(0x4148C0)); /* movss */
-    xmm3 = xmm0; /* movaps */
-    xmm3.f[0] = xmm3.f[0] * xmm2.f[0]; /* mulss */
-    xmm4.f[0] = xmm4.f[0] - xmm3.f[0]; /* subss */
-    xmm4.f[0] = xmm4.f[0] - xmm2.f[0]; /* subss */
-    goto loc_002218F6;
-
-loc_002218EE: ;
-    xmm4.f[0] = xmm4.f[0] - MEMF(0x4148C0); /* subss */
-
-loc_002218F6: ;
-    xmm3 = XMM_SCALAR(MEMF(0x4148C0)); /* movss */
-
-loc_002218FE: ;
-    xmm2 = xmm4; /* movaps */
-    xmm2.f[0] = xmm2.f[0] + xmm0.f[0]; /* addss */
-    MEMF(esi) = xmm4.f[0]; /* movss */
-    MEMF(esi + 0x1C) = xmm2.f[0]; /* movss */
-    MEMF(esi + 0x38) = xmm4.f[0]; /* movss */
-    MEMF(esi + 0x54) = xmm2.f[0]; /* movss */
-
-loc_00221918: ;
-    eax = ZX8(MEM8(edi + 0xA));
-    eax = eax >> 4;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    _fb = (uint32_t)(0) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    eax = eax - 0;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    if ((_fa == 0)) goto loc_0022193B; /* je: equal / zero */
-
-loc_00221924: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa == 0)) goto loc_00221930; /* je: equal / zero */
-
-loc_00221927: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa != 0)) goto loc_0022195A; /* jne: not equal / not zero */
-
-loc_0022192A: ;
-    xmm5.f[0] = xmm5.f[0] - xmm1.f[0]; /* subss */
-    goto loc_0022193B;
-
-loc_00221930: ;
-    xmm0 = xmm1; /* movaps */
-    xmm0.f[0] = xmm0.f[0] * xmm3.f[0]; /* mulss */
-    xmm5.f[0] = xmm5.f[0] - xmm0.f[0]; /* subss */
-
-loc_0022193B: ;
-    xmm5.f[0] = xmm5.f[0] - xmm3.f[0]; /* subss */
-    xmm0 = xmm5; /* movaps */
-    MEMF(esi + 4) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x20) = xmm0.f[0]; /* movss */
-    xmm0.f[0] = xmm0.f[0] + xmm1.f[0]; /* addss */
-    MEMF(esi + 0x3C) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x58) = xmm0.f[0]; /* movss */
-
-loc_0022195A: ;
-    xmm0 = XMM_SCALAR(MEMF(0x4148C8)); /* movss */
-    MEMF(esi + 8) = xmm6.f[0]; /* movss */
-    MEMF(esi + 0x24) = xmm6.f[0]; /* movss */
-    MEMF(esi + 0x40) = xmm6.f[0]; /* movss */
-    MEMF(esi + 0x5C) = xmm6.f[0]; /* movss */
-    MEMF(esi + 0xC) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x28) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x44) = xmm0.f[0]; /* movss */
-    MEMF(esi + 0x60) = xmm0.f[0]; /* movss */
-    eax = ZX8(MEM8(edi + 0x2B));
-    MEM32(esp + 0x10) = eax;
-    fp_push((double)SMEM32(esp + 0x10)); /* fild */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(edi + 0x20)); /* fmul dword ptr [edi + 0x20] */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(0x43B498)); /* fmul dword ptr [0x43b498] */
-    PUSH32(esp, 0x002219A4u); RECOMP_ABI_CALL(0x0036FDB8u, sub_0036FDB8); /* call 0x0036FDB8 */
-
-loc_002219A4: ;
-    ecx = ZX8(MEM8(edi + 0x2A));
-    MEM32(esp + 0x10) = ecx;
-    ebx = eax;
-    ebx = ebx << 8;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    fp_push((double)SMEM32(esp + 0x10)); /* fild */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(edi + 0x1C)); /* fmul dword ptr [edi + 0x1c] */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(0x43B49C)); /* fmul dword ptr [0x43b49c] */
-    PUSH32(esp, 0x002219C3u); RECOMP_ABI_CALL(0x0036FDB8u, sub_0036FDB8); /* call 0x0036FDB8 */
-
-loc_002219C3: ;
-    edx = ZX8(MEM8(edi + 0x29));
-    MEM32(esp + 0x10) = edx;
-    eax = eax & 0xFF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ebx = ebx | eax;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    fp_push((double)SMEM32(esp + 0x10)); /* fild */
-    ebx = ebx << 8;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(edi + 0x1C)); /* fmul dword ptr [edi + 0x1c] */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(0x43B49C)); /* fmul dword ptr [0x43b49c] */
-    PUSH32(esp, 0x002219E7u); RECOMP_ABI_CALL(0x0036FDB8u, sub_0036FDB8); /* call 0x0036FDB8 */
-
-loc_002219E7: ;
-    eax = eax & 0xFF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ebx = ebx | eax;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    eax = MEM32(edi + 0x28);
-    eax = eax & 0xFF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ebx = ebx << 8;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(0) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 0 (32-bit) */
-    MEM32(esp + 0x10) = eax;
-    fp_push((double)SMEM32(esp + 0x10)); /* fild */
-    if (CMP_GE(_fas, _fbs)) goto loc_00221A0B; /* jge: greater or equal (signed >=) */
-
-loc_00221A05: ;
-    fp_top() = RECOMP_FP_PC(fp_top() + MEMF(0x4148E4)); /* fadd dword ptr [0x4148e4] */
-
-loc_00221A0B: ;
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(edi + 0x1C)); /* fmul dword ptr [edi + 0x1c] */
-    fp_top() = RECOMP_FP_PC(fp_top() * MEMF(0x43B49C)); /* fmul dword ptr [0x43b49c] */
-    PUSH32(esp, 0x00221A19u); RECOMP_ABI_CALL(0x0036FDB8u, sub_0036FDB8); /* call 0x0036FDB8 */
-
-loc_00221A19: ;
-    eax = eax & 0xFF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    ebx = ebx | eax;
-    _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* or result */
-    ecx = ebx;
-    edx = ebx;
-    MEM32(esi + 0x10) = ebx;
-    MEM32(esi + 0x2C) = ebx;
-    MEM32(esi + 0x48) = ecx;
-    MEM32(esi + 0x64) = edx;
-    xmm0 = XMM_SCALAR(MEMF(edi + 0x24)); /* movss */
-    _fca = xmm0.f[0]; _fcb = MEMF(0x414904); /* comiss */
-    if ((_fca > _fcb)) goto loc_00221A50; /* ja: above (unsigned >) (xmm0.f[0] vs MEMF(0x414904)) */
-
-loc_00221A3E: ;
-    xmm0 = XMM_SCALAR(MEMF(0x414980)); /* movss */
-    _fca = xmm0.f[0]; _fcb = MEMF(edi + 0x24); /* comiss */
-    if ((_fca <= _fcb || (_fca != _fca || _fcb != _fcb))) goto loc_00221C23; /* jbe: below or equal (unsigned <=) (xmm0.f[0] vs MEMF(edi + 0x24)) */
-
-loc_00221A50: ;
-    fp_push(MEMF(edi + 0x24)); /* fld float */
-    ecx = ZX8(MEM8(edi + 0xA));
-    { double _t = fp_top(); fp_push(_t); } /* fld st(0) */
-    eax = ecx;
-    fp_top() = sin(fp_top()); /* fsin */
-    eax = eax & 0xF;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* and result */
-    _fb = (uint32_t)(0) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    eax = eax - 0;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    MEMF(esp + 0x10) = (float)fp_top(); fp_pop(); /* fstp */
-    fp_top() = cos(fp_top()); /* fcos */
-    MEMF(esp + 0xC) = (float)fp_top(); fp_pop(); /* fstp */
-    if ((_fa == 0)) goto loc_00221A93; /* je: equal / zero */
-
-loc_00221A6F: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa == 0)) goto loc_00221A7C; /* je: equal / zero */
-
-loc_00221A72: ;
-    eax--;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa != 0)) goto loc_00221A99; /* jne: not equal / not zero */
-
-loc_00221A75: ;
-    xmm1 = XMM_SCALAR(MEMF(esi + 0x1C)); /* movss */
-    goto loc_00221A9F;
-
-loc_00221A7C: ;
-    xmm1 = XMM_SCALAR(MEMF(esi + 0x1C)); /* movss */
-    xmm1.f[0] = xmm1.f[0] - MEMF(esi); /* subss */
-    xmm1.f[0] = xmm1.f[0] * MEMF(0x4148C0); /* mulss */
-    xmm1.f[0] = xmm1.f[0] + MEMF(esi); /* addss */
-    goto loc_00221A9F;
-
-loc_00221A93: ;
-    xmm1 = XMM_SCALAR(MEMF(esi)); /* movss */
-    goto loc_00221A9F;
-
-loc_00221A99: ;
-    xmm1 = XMM_SCALAR(MEMF(esp + 0x10)); /* movss */
-
-loc_00221A9F: ;
-    ecx = ecx >> 4;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
-    _fb = (uint32_t)(0) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* sub source, before the write */
-    ecx = ecx - 0;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* sub result */
-    if ((_fa == 0)) goto loc_00221ACD; /* je: equal / zero */
-
-loc_00221AA7: ;
-    ecx--;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa == 0)) goto loc_00221AB4; /* je: equal / zero */
-
-loc_00221AAA: ;
-    ecx--;
-    _fa = (uint32_t)(ecx) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fb = (_fa == 0x7FFFFFFFu); /* dec result/SF/OF; CF unchanged */
-    if ((_fa != 0)) goto loc_00221AD4; /* jne: not equal / not zero */
-
-loc_00221AAD: ;
-    xmm0 = XMM_SCALAR(MEMF(esi + 0x3C)); /* movss */
-    goto loc_00221ADA;
-
-loc_00221AB4: ;
-    xmm0 = XMM_SCALAR(MEMF(esi + 0x3C)); /* movss */
-    xmm0.f[0] = xmm0.f[0] - MEMF(esi + 4); /* subss */
-    xmm0.f[0] = xmm0.f[0] * MEMF(0x4148C0); /* mulss */
-    xmm0.f[0] = xmm0.f[0] + MEMF(esi + 4); /* addss */
-    goto loc_00221ADA;
-
-loc_00221ACD: ;
-    xmm0 = XMM_SCALAR(MEMF(esi + 4)); /* movss */
-    goto loc_00221ADA;
-
-loc_00221AD4: ;
-    xmm0 = XMM_SCALAR(MEMF(esp + 0x10)); /* movss */
-
-loc_00221ADA: ;
-    xmm3 = XMM_SCALAR(MEMF(esp + 0xC)); /* movss */
-    xmm2 = XMM_SCALAR(MEMF(esp + 0x10)); /* movss */
-    xmm5 = XMM_SCALAR(MEMF(esi)); /* movss */
-    xmm6 = XMM_SCALAR(MEMF(esi + 4)); /* movss */
-    xmm6.f[0] = xmm6.f[0] - xmm0.f[0]; /* subss */
-    xmm4 = xmm6; /* movaps */
-    xmm5.f[0] = xmm5.f[0] - xmm1.f[0]; /* subss */
-    xmm6.f[0] = xmm6.f[0] * xmm3.f[0]; /* mulss */
-    xmm7 = xmm5; /* movaps */
-    xmm7.f[0] = xmm7.f[0] * xmm3.f[0]; /* mulss */
-    xmm5.f[0] = xmm5.f[0] * xmm2.f[0]; /* mulss */
-    xmm4.f[0] = xmm4.f[0] * xmm2.f[0]; /* mulss */
-    xmm4.f[0] = xmm4.f[0] + xmm7.f[0]; /* addss */
-    xmm4.f[0] = xmm4.f[0] + xmm1.f[0]; /* addss */
-    MEMF(esi) = xmm4.f[0]; /* movss */
-    xmm4 = XMM_ZERO(); /* xorps self = zero */
-    xmm7 = xmm4; /* movaps */
-    xmm7.f[0] = xmm7.f[0] - xmm5.f[0]; /* subss */
-    xmm5 = XMM_SCALAR(MEMF(esi + 0x1C)); /* movss */
-    xmm7.f[0] = xmm7.f[0] + xmm6.f[0]; /* addss */
-    xmm6 = XMM_SCALAR(MEMF(esi + 0x20)); /* movss */
-    xmm6.f[0] = xmm6.f[0] - xmm0.f[0]; /* subss */
-    MEMF(esp + 0xC) = xmm6.f[0]; /* movss */
-    xmm6.f[0] = xmm6.f[0] * xmm2.f[0]; /* mulss */
-    xmm5.f[0] = xmm5.f[0] - xmm1.f[0]; /* subss */
-    xmm7.f[0] = xmm7.f[0] + xmm0.f[0]; /* addss */
-    MEMF(esi + 4) = xmm7.f[0]; /* movss */
-    xmm7 = xmm5; /* movaps */
-    xmm5.f[0] = xmm5.f[0] * xmm2.f[0]; /* mulss */
-    xmm7.f[0] = xmm7.f[0] * xmm3.f[0]; /* mulss */
-    xmm6.f[0] = xmm6.f[0] + xmm7.f[0]; /* addss */
-    xmm6.f[0] = xmm6.f[0] + xmm1.f[0]; /* addss */
-    MEMF(esi + 0x1C) = xmm6.f[0]; /* movss */
-    xmm6 = xmm4; /* movaps */
-    xmm6.f[0] = xmm6.f[0] - xmm5.f[0]; /* subss */
-    xmm5 = XMM_SCALAR(MEMF(esp + 0xC)); /* movss */
-    xmm5.f[0] = xmm5.f[0] * xmm3.f[0]; /* mulss */
-    xmm6.f[0] = xmm6.f[0] + xmm5.f[0]; /* addss */
-    xmm5 = XMM_SCALAR(MEMF(esi + 0x38)); /* movss */
-    xmm6.f[0] = xmm6.f[0] + xmm0.f[0]; /* addss */
-    MEMF(esi + 0x20) = xmm6.f[0]; /* movss */
-    xmm6 = XMM_SCALAR(MEMF(esi + 0x3C)); /* movss */
-    xmm6.f[0] = xmm6.f[0] - xmm0.f[0]; /* subss */
-    MEMF(esp + 0xC) = xmm6.f[0]; /* movss */
-    xmm5.f[0] = xmm5.f[0] - xmm1.f[0]; /* subss */
-    xmm6.f[0] = xmm6.f[0] * xmm2.f[0]; /* mulss */
-    xmm7 = xmm5; /* movaps */
-    xmm7.f[0] = xmm7.f[0] * xmm3.f[0]; /* mulss */
-    xmm6.f[0] = xmm6.f[0] + xmm7.f[0]; /* addss */
-    xmm6.f[0] = xmm6.f[0] + xmm1.f[0]; /* addss */
-    MEMF(esi + 0x38) = xmm6.f[0]; /* movss */
-    xmm5.f[0] = xmm5.f[0] * xmm2.f[0]; /* mulss */
-    xmm6 = xmm4; /* movaps */
-    xmm6.f[0] = xmm6.f[0] - xmm5.f[0]; /* subss */
-    xmm5 = XMM_SCALAR(MEMF(esp + 0xC)); /* movss */
-    xmm5.f[0] = xmm5.f[0] * xmm3.f[0]; /* mulss */
-    xmm6.f[0] = xmm6.f[0] + xmm5.f[0]; /* addss */
-    xmm5 = XMM_SCALAR(MEMF(esi + 0x54)); /* movss */
-    xmm6.f[0] = xmm6.f[0] + xmm0.f[0]; /* addss */
-    MEMF(esi + 0x3C) = xmm6.f[0]; /* movss */
-    xmm6 = XMM_SCALAR(MEMF(esi + 0x58)); /* movss */
-    xmm5.f[0] = xmm5.f[0] - xmm1.f[0]; /* subss */
-    xmm6.f[0] = xmm6.f[0] - xmm0.f[0]; /* subss */
-    MEMF(esp + 0xC) = xmm6.f[0]; /* movss */
-    xmm7 = xmm5; /* movaps */
-    xmm6.f[0] = xmm6.f[0] * xmm2.f[0]; /* mulss */
-    xmm7.f[0] = xmm7.f[0] * xmm3.f[0]; /* mulss */
-    xmm6.f[0] = xmm6.f[0] + xmm7.f[0]; /* addss */
-    xmm6.f[0] = xmm6.f[0] + xmm1.f[0]; /* addss */
-    xmm1 = XMM_SCALAR(MEMF(esp + 0xC)); /* movss */
-    xmm5.f[0] = xmm5.f[0] * xmm2.f[0]; /* mulss */
-    xmm4.f[0] = xmm4.f[0] - xmm5.f[0]; /* subss */
-    xmm1.f[0] = xmm1.f[0] * xmm3.f[0]; /* mulss */
-    xmm4.f[0] = xmm4.f[0] + xmm1.f[0]; /* addss */
-    xmm4.f[0] = xmm4.f[0] + xmm0.f[0]; /* addss */
-    MEMF(esi + 0x54) = xmm6.f[0]; /* movss */
-    MEMF(esi + 0x58) = xmm4.f[0]; /* movss */
-
-loc_00221C23: ;
-    edi = MEM32(edi);
-    eax = edi + -263;
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fb = (uint32_t)(7) & 0xFFFFFFFFu;
-    _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp eax, 7 (32-bit) */
-    if (CMP_A(_fa, _fb)) goto loc_00221C55; /* ja: above (unsigned >) */
-
-loc_00221C30: ;
-    eax = ZX8(MEM8(eax + 0x221C74));
-    { uint32_t _jt = MEM32(eax * 4 + 0x221C6C); /* switch: 2 entries, 2 targets */
-    if (_jt == 0x00221C3Eu) goto loc_00221C3E;
-    if (_jt == 0x00221C50u) goto loc_00221C50;
-    g_seh_ebp = ebp; RECOMP_ITAIL(_jt); return; }
-
-loc_00221C3E: ;
-    ecx = MEM32(esi + 0x38);
-    POP32(esp, edi);
-    POP32(esp, ebp);
-    MEM32(esi + 0x54) = ecx;
-    eax = 1;
-    POP32(esp, ebx);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    esp += 4; return; /* ret */
-
-loc_00221C50: ;
-    edx = MEM32(esi + 0x1C);
-    MEM32(esi) = edx;
-
-loc_00221C55: ;
-    POP32(esp, edi);
-    POP32(esp, ebp);
-    eax = 1;
-    POP32(esp, ebx);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    esp += 4; return; /* ret */
-
-loc_00221C61: ;
-    POP32(esp, edi);
-    POP32(esp, ebp);
-    eax = 0; /* xor self */
-    _fa = (uint32_t)(eax) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* xor result */
-    POP32(esp, ebx);
-    _fb = (uint32_t)(8) & 0xFFFFFFFFu; _fbs = (int32_t)(int32_t)(_fb); /* add source, before the write */
-    esp = esp + 8;
-    _fa = (uint32_t)(esp) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* add result */
-    esp += 4; return; /* ret */
-
-    #undef fp_push
-    #undef fp_pop
-    #undef fp_top
-    #undef fp_st
-    #undef fp_st1
-}
-
-
-/* Text in the game's own menu letters as a premultiplied BGRA picture (src/fps_text.c, the frame counter): white,
- * with the soft dark shadow down and right the game's text has, the capital cap pixels tall. 0 while the font is
- * not loaded. */
-int ngb_game_text_picture(const char *s, float cap, uint32_t *out, int maxw, int maxh, int *ow, int *oh)
-{
-    float cell[4];
-    if (!game_font_ready() || glyph('H', cell) < 0 || cap < 4)
-        return 0;
-    float px = cap / 0.66f, k = cap / s_cap_h;        /* (game_text's scale: the capital px * 0.66 tall) */
-    int shadow = cap >= 18 ? 2 : 1, pad = (int)ceilf(cap * 0.2f) + shadow + 2;
-    float base = pad + (s_cap_top + s_cap_h) * k;
-    int w = (int)ceilf(game_text(NULL, 0, 0, s, px, 1.0f, 0, 0)) + 2 * pad;
-    int h = (int)ceilf(base + (cell[3] - cell[1] - s_cap_top - s_cap_h) * k) + pad;
-    if (w > maxw) w = maxw;
-    if (h > maxh) h = maxh;
-    uint8_t *m = calloc((size_t)w * h, 1);
-    float *sh = malloc(sizeof *sh * w * h);
-    if (!m || !sh) {
-        free(m);
-        free(sh);
-        return 0;
-    }
-    game_text(m, w, h, s, px, 1.0f, (float)pad, base);
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++)
-            sh[y * w + x] = x >= shadow && y >= shadow ? m[(y - shadow) * w + x - shadow] / 255.0f : 0;
-    box_blur(sh, w, h, shadow);
-    for (int i = 0; i < w * h; i++) {
-        float a = m[i] / 255.0f, s2 = fminf(sh[i] * 1.6f, 1.0f) * 0.9f, oa = a + s2 * (1 - a);
-        uint32_t white = (uint32_t)lroundf(a * 255);       /* premultiplied: the shadow adds no colour */
-        out[i] = (uint32_t)lroundf(oa * 255) << 24 | white << 16 | white << 8 | white;
-    }
-    free(sh);
-    free(m);
-    *ow = w;
-    *oh = h;
-    return 1;
-}
